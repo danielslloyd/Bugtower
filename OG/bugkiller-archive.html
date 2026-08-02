@@ -1,0 +1,2174 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Bugkiller TD — Archive</title>
+<style>
+  /* palette — mirrored in the PAL object in script, keep the two in step */
+  :root{
+    --paper:#EDE9E1; --ink:#2B2723; --muted:#7A7266; --line:#C9C2B6;
+    --panel:#F6F3ED; --accent:#1F7A6B;
+    --gun:#3D4A4D; --laser:#2E9E5B; --mortar:#33658A; --air:#D06A34;
+  }
+  * { padding:0; margin:0; box-sizing:border-box; }
+  html,body { background:var(--paper); font:12px/1.4 "Segoe UI",Arial,sans-serif;
+              color:var(--ink); overflow:hidden; }
+  canvas { background:var(--paper); display:block; }
+
+  #bar {
+    position:fixed; top:0; left:0; right:0; z-index:10;
+    background:rgba(246,243,237,.95); border-bottom:1px solid var(--line);
+    padding:6px 10px; display:flex; flex-wrap:wrap; gap:10px; align-items:center;
+    box-shadow:0 1px 4px rgba(43,39,35,.10);
+  }
+  #bar label { display:flex; gap:4px; align-items:center; white-space:nowrap; }
+  #bar select { font:12px Arial; padding:2px 4px; max-width:340px;
+                background:#fff; color:var(--ink); border:1px solid var(--line); }
+  #bar button { font:12px Arial; padding:3px 9px; cursor:pointer;
+                background:#fff; color:var(--ink); border:1px solid var(--line); border-radius:2px; }
+  #bar button:hover { background:#fffdf8; }
+  #bar button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  #bar button[data-kind="gun"].on    { background:var(--gun);    border-color:var(--gun); }
+  #bar button[data-kind="laser"].on  { background:var(--laser);  border-color:var(--laser); }
+  #bar button[data-kind="mortar"].on { background:var(--mortar); border-color:var(--mortar); }
+  #bar button[data-kind="air"].on    { background:var(--air);    border-color:var(--air); }
+  .sep { width:1px; height:20px; background:var(--line); }
+  .tag { font:11px Arial; padding:1px 6px; border-radius:9px;
+         background:#E2DCD1; color:var(--muted); }
+  .tag.new { background:var(--accent); color:#fff; }
+
+  #notes { position:fixed; z-index:9; left:10px; bottom:10px; max-width:430px;
+           background:rgba(246,243,237,.94); border:1px solid var(--line); padding:8px 10px; }
+  #notes h3 { font:bold 12px Arial; margin-bottom:3px; }
+  #notes p { margin-bottom:6px; }
+  #notes .m { color:var(--accent); }
+
+  #params { position:fixed; z-index:9; right:10px; top:78px; width:262px;
+            max-height:calc(100vh - 96px); overflow-y:auto;
+            background:rgba(246,243,237,.94); border:1px solid var(--line); padding:6px 8px; }
+  #params .grp { border-top:1px solid var(--line); padding-top:5px; margin-top:5px; }
+  #params .grp:first-child { border-top:0; margin-top:0; }
+  #params h3 { font:bold 11px Arial; letter-spacing:.03em; text-transform:uppercase;
+               color:var(--muted); margin-bottom:5px; cursor:pointer; user-select:none;
+               display:flex; justify-content:space-between; align-items:center; }
+  #params h3:hover { color:var(--ink); }
+  #params h3 .caret { font:10px Arial; color:var(--line); }
+  #params .grp.shut .body { display:none; }
+  #params .row { display:flex; align-items:center; gap:6px; margin-bottom:3px; }
+  #params .row span:first-child { width:86px; color:var(--muted); }
+  #params .row input { flex:1; accent-color:var(--accent); }
+  #params .row b { width:52px; text-align:right; font:11px Consolas,monospace; color:var(--ink); }
+  #params .note { color:var(--muted); font-size:11px; margin:1px 0 4px 0; }
+  .hide { display:none !important; }
+</style>
+</head>
+<body>
+
+<div id="bar">
+  <label>Version
+    <select id="verSel"></select>
+  </label>
+  <label>Bug movement
+    <select id="moveSel"></select>
+  </label>
+  <span id="moveTag" class="tag">native</span>
+  <span class="sep"></span>
+  <button id="btnGun" data-kind="gun">Gun (1)</button>
+  <button id="btnLaser" data-kind="laser">Laser (2)</button>
+  <button id="btnMortar" data-kind="mortar">Mortar (3)</button>
+  <button id="btnAir" data-kind="air">Air strike (4)</button>
+  <button id="btnWell">Well (W)</button>
+  <button id="btnPause">Pause (Space)</button>
+  <button id="btnReset">Restart (R)</button>
+  <span class="sep"></span>
+  <label><input type="checkbox" id="cbTrails"> Trails</label>
+  <label><input type="checkbox" id="cbObserve"> Observe</label>
+  <label><input type="checkbox" id="cbVec"> Vectors</label>
+  <label><input type="checkbox" id="cbFence" checked> Fence</label>
+  <label>Speed <select id="spdSel">
+    <option value="0.25">0.25x</option><option value="0.5">0.5x</option>
+    <option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>
+  </select></label>
+  <label>Spawn <select id="spawnSel">
+    <option value="corner">corner</option><option value="edges">all edges</option>
+    <option value="top">top edge</option><option value="ring">ring</option>
+  </select></label>
+  <span class="sep"></span>
+  <button id="btnNotes">Notes</button>
+  <button id="btnParams">Tuning</button>
+</div>
+
+<div id="notes"></div>
+<div id="params"></div>
+
+<canvas id="c"></canvas>
+
+<script>
+"use strict";
+
+/* =============================================================================
+   BUGKILLER TD — ARCHIVE BUILD
+   -----------------------------------------------------------------------------
+   Consolidates BugKillerTD 0.0.1 -> 0.1.9 (18 unique snapshots, each previously
+   its own .html) into one engine driven by a feature-flag table.
+
+   The two dropdowns are independent:
+     * VERSION  picks the feature set / economy / tuning of a historical build.
+     * MOVEMENT picks the bug pathing model. Every historical pathing model is
+       transcribed verbatim from its source file; the rest are new mutations.
+
+   Turn on "Trails" to actually SEE what a pathing model does — that is the
+   fastest way to recognise the old build you remember.
+   ========================================================================== */
+
+
+/* -------------------------------------------------------------------------
+   VERSIONS — feature flags + constants, lifted from each original file
+   ---------------------------------------------------------------------- */
+const VERSIONS = [
+{ id:"0.0.1", label:"0.0.1 — first light", move:"v001",
+  note:"The original. One base in the middle, three free turrets, click to place. "+
+       "Corpses are <b>never cleaned up</b>, so every dead bug leaves a permanent repulsor "+
+       "on the field and the swarm slowly carves channels around its own dead. "+
+       "Kill a bug and two more spawn instantly. Score 200 to win.",
+  cfg:{ bugRadius:6, bugSpeed:4, bulletSpeed:12, fireLoops:9, turretRange:100, reload:5,
+        targetHealth:100, minGen:0, initGen:100, stepGen:100, genLaw:"v001",
+        maxTurrets:3, money:0, turretCost:0, wellCost:0, railCost:0, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:false, wells:false, place:"click", rails:false, railSlide:false, pierce:false,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:false, winAt:200 } },
+
+{ id:"0.0.2", label:"0.0.2 — long-range drift", move:"v002",
+  note:"Adds the <b>linear pull term</b> (0.001·Δ/d) on top of the inverse square, so distant bugs "+
+       "actually feel the base instead of milling about. Turret range circles get drawn, fps counter added, "+
+       "turret cap drops to 2, bugs get one pixel fatter.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:100, reload:5,
+        targetHealth:100, minGen:0, initGen:100, stepGen:100, genLaw:"v001",
+        maxTurrets:2, money:0, turretCost:0, wellCost:0, railCost:0, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:false, wells:false, place:"click", rails:false, railSlide:false, pierce:false,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.0.3", label:"0.0.3 — money & mob courage", move:"v003",
+  note:"First economy: ₳200 a turret, ₳1 a kill, start with ₳300. Bug spawn rate becomes a proper "+
+       "curve (min/init/step). Bugs gain <b>mob courage</b> — the pull is multiplied by 1+live/total, "+
+       "so a big swarm presses harder than a thin one.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:2, initGen:20, stepGen:300, genLaw:"curve",
+        maxTurrets:0, money:300, turretCost:200, wellCost:0, railCost:0, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:true, wells:false, place:"click", rails:false, railSlide:false, pierce:false,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.0.4", label:"0.0.4 — piercing bullets (accident)", move:"v003",
+  note:"<b>killBullet() got commented out.</b> Bullets no longer die on impact, so every shot is a "+
+       "railgun that scythes through the whole column. Almost certainly a debug experiment, but it plays "+
+       "great — worth stealing back.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:2, initGen:5, stepGen:300, genLaw:"curve",
+        maxTurrets:0, money:300, turretCost:200, wellCost:0, railCost:0, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:true, wells:false, place:"click", rails:false, railSlide:false, pierce:true,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.0.5", label:"0.0.5 — rails", move:"v005",
+  note:"<b>Drag</b> instead of click to lay a rail; the turret sits on it and the rail costs ₳2/px. "+
+       "Mob courage denominator gets pinned to a constant 700 instead of the live array length "+
+       "(the old version made courage collapse as corpses piled up).",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:2, initGen:15, stepGen:300, genLaw:"curve",
+        maxTurrets:0, money:300, turretCost:200, wellCost:0, railCost:2, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:true, wells:false, place:"drag", rails:true, railSlide:false, pierce:false,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.0.6", label:"0.0.6 — turrets that slide", move:"v005",
+  note:"Rails come alive: each turret samples its rail every few pixels, counts bugs in range at each "+
+       "sample, and <b>slides to the spot covering the most bugs</b> (needs 1.3x improvement to bother moving). "+
+       "Base health 1000 and ₳30000 start — this build was for watching, not playing.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:1000, minGen:2, initGen:5, stepGen:10000, genLaw:"curve",
+        maxTurrets:0, money:30000, turretCost:200, wellCost:0, railCost:2, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:true, wells:false, place:"drag", rails:true, railSlide:true, pierce:false,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.0.7", label:"0.0.7 — rail slide, quiet", move:"v005",
+  note:"0.0.6 with the debug alert() that fired on every turret move taken out. Functionally identical.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:1000, minGen:2, initGen:5, stepGen:10000, genLaw:"curve",
+        maxTurrets:0, money:30000, turretCost:200, wellCost:0, railCost:2, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:true, wells:false, place:"drag", rails:true, railSlide:true, pierce:false,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.0", label:"0.1.0 — terrain experiment", move:"v005",
+  note:"A midpoint-ish terrain generator gets written (randomTerrain / drawTerrain) and then "+
+       "<b>immediately commented out</b> — it never shipped in any later build. Toggle it below to see it. "+
+       "Otherwise identical to 0.0.7.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:1000, minGen:2, initGen:5, stepGen:10000, genLaw:"curve",
+        maxTurrets:0, money:30000, turretCost:200, wellCost:0, railCost:2, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:true, wells:false, place:"drag", rails:true, railSlide:true, pierce:false,
+         cascade:true, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0,
+         terrain:true } },
+
+{ id:"0.1.1", label:"0.1.1 — no more kill cascade", move:"v005",
+  note:"The <b>bugGen(); bugGen();</b> on every kill finally comes out, so killing stops accelerating the "+
+       "wave. Difficulty moves entirely into the spawn curve. Rails drop to ₳1/px and you can't start a "+
+       "drag on top of the base any more.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:15, stepGen:800, genLaw:"curve",
+        maxTurrets:0, money:600, turretCost:200, wellCost:0, railCost:1, oilPrice:0, corpseLimit:-1 },
+  feat:{ economy:true, wells:false, place:"drag", rails:true, railSlide:true, pierce:false,
+         cascade:false, oil:false, pipes:false, leadShots:false, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.2", label:"0.1.2 — oil, and the big perf pass", move:"v005",
+  note:"Oil fields appear (30 big blobs, decorative for now). Every loop gets its length hoisted, dead "+
+       "bugs and spent bullets are finally <b>spliced off the front of the arrays</b> (500-corpse buffer) so "+
+       "the sim stops degrading, and turrets stop wasting shots on a bug another turret already has in the "+
+       "air (<b>shotAt</b> reservation).",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:15, stepGen:600, genLaw:"curve",
+        maxTurrets:0, money:600, turretCost:200, wellCost:0, railCost:1, oilPrice:0, corpseLimit:500 },
+  feat:{ economy:true, wells:false, place:"drag", rails:true, railSlide:true, pierce:false,
+         cascade:false, oil:true, oilBig:true, pipes:false, leadShots:true, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.3", label:"0.1.3 — wells replace the base", move:"v005",
+  note:"The game becomes itself. The fixed base is gone; you <b>drill wells</b> (W) onto oil and a well's "+
+       "output is the literal circle-circle overlap area with the fields under it. Bugs don't spawn until "+
+       "the first well exists. Turrets move to T, spacebar pauses.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:15, stepGen:600, genLaw:"curve",
+        maxTurrets:0, money:600, turretCost:200, wellCost:300, railCost:1, oilPrice:0, corpseLimit:500 },
+  feat:{ economy:true, wells:true, place:"keys", rails:true, railSlide:true, pierce:false,
+         cascade:false, oil:true, oilBig:true, pipes:false, leadShots:true, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.4", label:"0.1.4 — oil pays out", move:"v005",
+  note:"Wells actually earn: money ticks up by output × ₳0.00005 per frame. Pathing is refactored from "+
+       "four scalar functions into vectors stored on the bug (same math, half the work).",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:15, stepGen:600, genLaw:"curve",
+        maxTurrets:0, money:600, turretCost:200, wellCost:300, railCost:1, oilPrice:0.00005, corpseLimit:500 },
+  feat:{ economy:true, wells:true, place:"keys", rails:true, railSlide:true, pierce:false,
+         cascade:false, oil:true, oilBig:true, pipes:false, leadShots:true, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.5", label:"0.1.5 — THE pathing rewrite", move:"v015",
+  note:"<b>The single biggest change to how bugs move.</b> Three things at once: bugs only re-plan every "+
+       "5 frames (staggered, so they commit to a heading instead of jittering); the pull is amplified by "+
+       "200/distance once they're close, so they <i>lunge</i> at the last moment; and pull is floored at "+
+       "1.05x the corpse push so a wall of dead can slow them but never stop them.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:15, stepGen:600, genLaw:"curve",
+        maxTurrets:0, money:1400, turretCost:300, wellCost:1000, railCost:1, oilPrice:0.00005, corpseLimit:500 },
+  feat:{ economy:true, wells:true, place:"keys", rails:true, railSlide:true, pierce:false,
+         cascade:false, oil:true, oilBig:true, pipes:false, leadShots:true, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.6", label:"0.1.6 — turret fear, written but unwired", move:"v015",
+  note:"<b>turretPush()</b> is written — bugs repelled by turrets within 2x range — and then left "+
+       "commented out in bugCrawl. It never ran in any shipped build. Pick <i>Turret fear</i> in the "+
+       "movement dropdown to finally see it.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:9, stepGen:900, genLaw:"curve",
+        maxTurrets:0, money:1400, turretCost:300, wellCost:1000, railCost:1, oilPrice:0.00005, corpseLimit:500 },
+  feat:{ economy:true, wells:true, place:"keys", rails:true, railSlide:true, pierce:false,
+         cascade:false, oil:true, oilBig:true, pipes:false, leadShots:true, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.7", label:"0.1.7 — clustered oil", move:"v015b",
+  note:"Oil stops being 30 fat circles and becomes <b>300 small ones walked out in a random cluster chain</b>, "+
+       "which makes prospecting a real decision. Pull/push floor tightens to 1.03. Oil price nearly doubles.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:9, stepGen:900, genLaw:"curve",
+        maxTurrets:0, money:2400, turretCost:300, wellCost:1000, railCost:1, oilPrice:0.00009, corpseLimit:500 },
+  feat:{ economy:true, wells:true, place:"keys", rails:true, railSlide:true, pierce:false,
+         cascade:false, oil:true, oilBig:false, pipes:false, leadShots:true, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.8", label:"0.1.8 — pipes & elbow room", move:"v015b",
+  note:"Every building auto-connects by <b>pipe</b> to the nearest existing one and you pay ₳1/px for it, "+
+       "so sprawl costs money. Buildings also need 50px of elbow room from each other.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:4, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:9, stepGen:900, genLaw:"curve",
+        maxTurrets:0, money:2400, turretCost:300, wellCost:1000, railCost:1, oilPrice:0.00009, corpseLimit:500 },
+  feat:{ economy:true, wells:true, place:"keys", rails:false, railSlide:false, pierce:false,
+         cascade:false, oil:true, oilBig:false, pipes:true, elbow:50, leadShots:true, boom:false, rangeRing:true, winAt:0 } },
+
+{ id:"0.1.9", label:"0.1.9 — last one before the rewrite", move:"v019",
+  note:"Bugs get <b>target hysteresis</b>: they won't switch wells unless the new one is 20% closer, so "+
+       "columns stop flip-flopping between two nearby wells. Bullets pop a yellow flash on impact. "+
+       "This is the newest file in the folder and the direct ancestor of main.html.",
+  cfg:{ bugRadius:7, bugSpeed:4, bulletSpeed:12, fireLoops:2, turretRange:160, reload:5,
+        targetHealth:100, minGen:1, initGen:10, stepGen:1100, genLaw:"curve",
+        maxTurrets:0, money:2400, turretCost:300, wellCost:1000, railCost:1, oilPrice:0.00009, corpseLimit:500 },
+  feat:{ economy:true, wells:true, place:"keys", rails:false, railSlide:false, pierce:false,
+         cascade:false, oil:true, oilBig:false, pipes:true, elbow:50, leadShots:true, boom:true, rangeRing:true, winAt:0 } },
+];
+
+
+/* -------------------------------------------------------------------------
+   MOVEMENT MODELS
+   Each model sets b.dx / b.dy. `every` is the re-plan cadence in frames
+   (staggered per bug via b.pStep) — cadence itself is a huge part of the feel.
+   ---------------------------------------------------------------------- */
+const P = (v,min,max,step,label)=>({v,min,max,step,label});
+
+const MOVES = [
+
+/* ---- transcribed from the originals ------------------------------------ */
+{
+  id:"v001", era:"archive", label:"0.0.1  Inverse-square swarm",
+  desc:"Pure 1/d² attraction to the base, 1/d² repulsion from every corpse, renormalised to a fixed "+
+       "speed every single frame. No long-range term, so a bug far from the base is steered almost "+
+       "entirely by the dead. Pull grows +2 per kill, so the swarm gets more single-minded as it loses.",
+  every:1,
+  params:{ pull:P(50,0,200,1,"pull"), push:P(3,0,40,0.5,"corpse push"), grow:P(2,0,10,0.5,"pull +/kill") },
+  step(b,p){
+    const [px,py] = pullSum(b, 0, 1, false);
+    const [qx,qy] = corpsePush(b);
+    setDir(b, qx*p.push.v + px*(p.pull.v + kills*p.grow.v),
+              qy*p.push.v + py*(p.pull.v + kills*p.grow.v));
+  }
+},
+{
+  id:"v002", era:"archive", label:"0.0.2  Long-range drift",
+  desc:"Same as 0.0.1 plus a linear 0.001·Δ/d term in the pull. That tiny addition is what stops far-away "+
+       "bugs from wandering — the inverse square alone is basically zero at 400px, the linear term isn't.",
+  every:1,
+  params:{ pull:P(50,0,200,1,"pull"), push:P(3,0,40,0.5,"corpse push"),
+           lin:P(0.001,0,0.02,0.0005,"linear term"), grow:P(2,0,10,0.5,"pull +/kill") },
+  step(b,p){
+    const [px,py] = pullSum(b, p.lin.v, 1, false);
+    const [qx,qy] = corpsePush(b);
+    setDir(b, qx*p.push.v + px*(p.pull.v + kills*p.grow.v),
+              qy*p.push.v + py*(p.pull.v + kills*p.grow.v));
+  }
+},
+{
+  id:"v003", era:"archive", label:"0.0.3  Mob courage (÷ live array)",
+  desc:"Pull scaled by 1 + liveBugs/bugs.length, applied <i>inside</i> the per-target loop so it compounds "+
+       "with multiple targets. Because the denominator is the whole array including corpses, courage "+
+       "quietly decays as the field fills with dead — a bug in the arithmetic that plays like fatigue.",
+  every:1,
+  params:{ pull:P(50,0,200,1,"pull"), push:P(3,0,40,0.5,"corpse push"),
+           lin:P(0.001,0,0.02,0.0005,"linear term"), grow:P(2,0,10,0.5,"pull +/kill") },
+  step(b,p){
+    const c = 1 + liveBugs/Math.max(1,bugs.length);
+    const [px,py] = pullSum(b, p.lin.v, c, true);
+    const [qx,qy] = corpsePush(b);
+    setDir(b, qx*p.push.v + px*(p.pull.v + kills*p.grow.v),
+              qy*p.push.v + py*(p.pull.v + kills*p.grow.v));
+  }
+},
+{
+  id:"v005", era:"archive", label:"0.0.5  Mob courage (÷ 700)",
+  desc:"The fatigue bug fixed by pinning the denominator to a constant. Courage now depends purely on how "+
+       "many bugs are alive, so waves genuinely press harder as they thicken. This model survives "+
+       "unchanged all the way to 0.1.4 — it is the longest-lived pathing in the archive.",
+  every:1,
+  params:{ pull:P(50,0,200,1,"pull"), push:P(3,0,40,0.5,"corpse push"),
+           lin:P(0.001,0,0.02,0.0005,"linear term"), den:P(700,50,3000,50,"courage ÷"),
+           grow:P(2,0,10,0.5,"pull +/kill") },
+  step(b,p){
+    const c = 1 + liveBugs/p.den.v;
+    const [px,py] = pullSum(b, p.lin.v, c, true);
+    const [qx,qy] = corpsePush(b);
+    setDir(b, qx*p.push.v + px*(p.pull.v + kills*p.grow.v),
+              qy*p.push.v + py*(p.pull.v + kills*p.grow.v));
+  }
+},
+{
+  id:"v015", era:"archive", label:"0.1.5  Committed lunge",
+  desc:"Re-plan only every 5 frames, staggered per bug. Pull multiplied by max(1, 200/nearestDist) so it "+
+       "explodes at close range. And if pull isn't at least 1.05x the corpse push, pull is boosted until it "+
+       "is — corpses can deflect and slow but never wall bugs out. The raw params drop out entirely: "+
+       "it's just push + pull, normalised.",
+  every:5,
+  params:{ lunge:P(200,0,800,10,"lunge range"), ratio:P(1.05,1,3,0.01,"min pull:push"),
+           lin:P(0.001,0,0.02,0.0005,"linear term"), den:P(700,50,3000,50,"courage ÷"),
+           step:P(5,1,30,1,"re-plan frames") },
+  step(b,p){
+    const c = 1 + liveBugs/p.den.v;
+    let [px,py] = pullSum(b, p.lin.v, c, false);
+    const [qx,qy] = corpsePush(b);
+    let mod = Math.max(1, p.lunge.v / (b.cwd||1));
+    const mPush = Math.hypot(qx,qy), mPull = Math.hypot(px,py);
+    if (mPush > 0 && mPull > 0 && mPull/mPush <= p.ratio.v) mod *= p.ratio.v * mPush/mPull;
+    setDir(b, qx + px*mod, qy + py*mod);
+  }
+},
+{
+  id:"v015b", era:"archive", label:"0.1.7  Committed lunge, tighter floor",
+  desc:"0.1.5's model with the pull:push floor dropped from 1.05 to 1.03. Sounds like nothing; it visibly "+
+       "lets corpse piles bend the stream further before the bugs punch through.",
+  every:5,
+  params:{ lunge:P(200,0,800,10,"lunge range"), ratio:P(1.03,1,3,0.01,"min pull:push"),
+           lin:P(0.001,0,0.02,0.0005,"linear term"), den:P(700,50,3000,50,"courage ÷"),
+           step:P(5,1,30,1,"re-plan frames") },
+  step(b,p){ MOVES.find(m=>m.id==="v015").step(b,p); }
+},
+{
+  id:"v019", era:"archive", label:"0.1.9  Lunge + target hysteresis",
+  desc:"Adds sticky targeting: a bug keeps its current well unless another is under 0.8x the distance. "+
+       "Without it, a bug walking the perpendicular bisector between two wells oscillates every re-plan "+
+       "and the whole column shimmers. With it you get clean, committed lanes.",
+  every:5,
+  params:{ lunge:P(200,0,800,10,"lunge range"), ratio:P(1.03,1,3,0.01,"min pull:push"),
+           seek:P(0.8,0.2,1,0.02,"switch threshold"), lin:P(0.001,0,0.02,0.0005,"linear term"),
+           den:P(700,50,3000,50,"courage ÷"), step:P(5,1,30,1,"re-plan frames") },
+  step(b,p){
+    const c = 1 + liveBugs/p.den.v;
+    let [px,py] = pullSum(b, p.lin.v, c, false, p.seek.v);
+    const [qx,qy] = corpsePush(b);
+    let mod = Math.max(1, p.lunge.v / (b.cwd||1));
+    const mPush = Math.hypot(qx,qy), mPull = Math.hypot(px,py);
+    if (mPush > 0 && mPull > 0 && mPull/mPush <= p.ratio.v) mod *= p.ratio.v * mPush/mPull;
+    setDir(b, qx + px*mod, qy + py*mod);
+  }
+},
+{
+  id:"v015t", era:"archive", label:"0.1.6  Turret fear (never shipped)",
+  desc:"turretPush() as written in 0.1.6 and left commented out: corpses stop mattering, and bugs are "+
+       "repelled by turrets inside 2x range instead. Bugs thread the gaps between your guns. It was never "+
+       "wired in — this is the first time it runs.",
+  every:5,
+  params:{ lunge:P(200,0,800,10,"lunge range"), ratio:P(1.05,1,3,0.01,"min pull:push"),
+           fear:P(2,0.5,6,0.1,"fear range ×"), lin:P(0.001,0,0.02,0.0005,"linear term"),
+           step:P(5,1,30,1,"re-plan frames") },
+  step(b,p){
+    let [px,py] = pullSum(b, p.lin.v, 1+liveBugs/700, false);
+    let qx=0, qy=0;
+    for (let j=0;j<turrets.length;j++){
+      const t=turrets[j];
+      if (t.status !== 1) continue;
+      const dx=t.x-b.x, dy=t.y-b.y, d=Math.hypot(dx,dy)||1e-4;
+      if (d <= p.fear.v*t.range){ qx -= dx/(d*d); qy -= dy/(d*d); }
+    }
+    let mod = Math.max(1, p.lunge.v/(b.cwd||1));
+    const mPush=Math.hypot(qx,qy), mPull=Math.hypot(px,py);
+    if (mPush>0 && mPull>0 && mPull/mPush <= p.ratio.v) mod *= p.ratio.v*mPush/mPull;
+    setDir(b, qx + px*mod, qy + py*mod);
+  }
+},
+
+/* ---- new mutations ------------------------------------------------------ */
+{
+  id:"pher", era:"new", label:"Pheromone highways",
+  desc:"Every bug drips scent onto a coarse grid; scent evaporates. Steering is well-pull blended with the "+
+       "uphill scent gradient, so bugs follow whoever went before. They stop arriving as a diffuse cloud and "+
+       "start arriving as <b>rivers</b> — and the rivers reroute around a turret once enough bugs die on it. "+
+       "Turn on Trails and watch the roads form. Best strategic consequence: killing the scout kills the road.",
+  every:2, needsField:true,
+  params:{ follow:P(6,0,25,0.5,"follow scent"), pullW:P(1,0,4,0.05,"well pull"),
+           drop:P(1,0,5,0.1,"deposit"), evap:P(0.985,0.9,0.999,0.001,"retention") },
+  init(){ PH.reset(); },
+  pre(p){ PH.decay(p.evap.v); },
+  post(b,p){ PH.add(b.x,b.y,p.drop.v); },
+  step(b,p){
+    const [px,py] = pullSum(b, 0.001, 1, false);
+    const n = Math.hypot(px,py)||1;
+    const g = PH.grad(b.x,b.y);
+    setDir(b, (px/n)*p.pullW.v + g[0]*p.follow.v, (py/n)*p.pullW.v + g[1]*p.follow.v);
+  }
+},
+{
+  id:"necro", era:"new", label:"Corpse roads",
+  desc:"One sign flip on the original: corpses <b>attract</b> instead of repel. Bugs walk over their own dead, "+
+       "so your kill zone becomes the highway everyone insists on using. The 1.03 pull floor is kept so they "+
+       "can never actually stall on the pile. Turns a good turret into a bad one over time — the more you kill "+
+       "at a spot, the more the swarm funnels into that exact spot.",
+  every:3,
+  params:{ love:P(1,0,6,0.05,"corpse attraction"), ratio:P(1.03,1,3,0.01,"min pull:push"),
+           lunge:P(200,0,800,10,"lunge range") },
+  step(b,p){
+    let [px,py] = pullSum(b, 0.001, 1+liveBugs/700, false);
+    let [qx,qy] = corpsePush(b);
+    qx *= -p.love.v; qy *= -p.love.v;                 // flipped
+    let mod = Math.max(1, p.lunge.v/(b.cwd||1));
+    const mPush=Math.hypot(qx,qy), mPull=Math.hypot(px,py);
+    if (mPush>0 && mPull>0 && mPull/mPush <= p.ratio.v) mod *= p.ratio.v*mPush/mPull;
+    setDir(b, qx + px*mod, qy + py*mod);
+  }
+},
+{
+  id:"boids", era:"new", label:"Flocking (separation / alignment / cohesion)",
+  desc:"Reynolds boids on top of the well pull. Separation keeps them off each other, alignment makes "+
+       "neighbours share a heading, cohesion pulls stragglers in. The swarm stops being N independent "+
+       "agents and becomes a <b>single deformable body</b> that squeezes through gaps and snaps back. "+
+       "Crank cohesion and a turret can no longer split the wave; crank separation and it spreads to flank you.",
+  every:2, needsHash:true,
+  params:{ sep:P(2.2,0,8,0.1,"separation"), ali:P(1.2,0,5,0.1,"alignment"), coh:P(0.9,0,5,0.1,"cohesion"),
+           r:P(55,15,160,5,"neighbour r"), pullW:P(2.2,0,8,0.1,"well pull") },
+  step(b,p){
+    let sx=0,sy=0, ax=0,ay=0, cx=0,cy=0, n=0;
+    HASH.near(b.x,b.y,p.r.v,(o)=>{
+      if (o===b || o.status!==1) return;
+      const dx=o.x-b.x, dy=o.y-b.y, d=Math.hypot(dx,dy)||1e-4;
+      if (d>p.r.v) return;
+      n++; cx+=o.x; cy+=o.y; ax+=o.dx; ay+=o.dy;
+      if (d < p.r.v*0.4){ sx -= dx/(d*d); sy -= dy/(d*d); }
+    });
+    let [px,py] = pullSum(b, 0.001, 1, false);
+    const pn = Math.hypot(px,py)||1; px/=pn; py/=pn;
+    let vx = px*p.pullW.v + sx*p.sep.v*30, vy = py*p.pullW.v + sy*p.sep.v*30;
+    if (n){
+      const an = Math.hypot(ax,ay)||1;
+      vx += (ax/an)*p.ali.v; vy += (ay/an)*p.ali.v;
+      let hx = cx/n - b.x, hy = cy/n - b.y; const hn = Math.hypot(hx,hy)||1;
+      vx += (hx/hn)*p.coh.v; vy += (hy/hn)*p.coh.v;
+    }
+    setDir(b, vx, vy);
+  }
+},
+{
+  id:"panic", era:"new", label:"Morale & rout",
+  desc:"Each bug carries morale. A death nearby knocks it down; standing in a crowd builds it back up "+
+       "faster than standing alone. Below the threshold a bug turns and <b>runs from the nearest turret</b> "+
+       "until it recovers. You get real waves: a column breaks against a gun, routs, pools up out of range "+
+       "until it's thick enough to be brave again, and comes back. Suppression becomes a viable strategy "+
+       "instead of raw DPS.",
+  every:3, needsHash:true,
+  params:{ hit:P(0.35,0,1,0.01,"panic per death"), reg:P(0.010,0,0.06,0.001,"morale regen"),
+           thr:P(0.35,0,1,0.01,"rout below"), mob:P(12,1,60,1,"crowd courage ÷"),
+           r:P(70,20,250,5,"death heard r") },
+  init(b){ if(b) b.morale = 0.55 + Math.random()*0.45; },
+  step(b,p){
+    if (b.morale === undefined) b.morale = 0.55 + Math.random()*0.45;
+    let crowd = 0;
+    HASH.near(b.x,b.y,p.r.v,(o)=>{ if(o!==b && o.status===1 && Math.hypot(o.x-b.x,o.y-b.y)<p.r.v) crowd++; });
+    b.morale = Math.min(1, b.morale + p.reg.v*(1 + crowd/p.mob.v));
+    for (let k=0;k<freshDeaths.length;k++){
+      const d = freshDeaths[k];
+      if (Math.hypot(d[0]-b.x, d[1]-b.y) < p.r.v) b.morale = Math.max(0, b.morale - p.hit.v);
+    }
+    let [px,py] = pullSum(b, 0.001, 1+liveBugs/700, false);
+    if (b.morale < p.thr.v){
+      let bi=-1, bd=1e9;
+      for (let j=0;j<turrets.length;j++){
+        if (turrets[j].status !== 1) continue;
+        const d = Math.hypot(turrets[j].x-b.x, turrets[j].y-b.y);
+        if (d<bd){ bd=d; bi=j; }
+      }
+      if (bi>=0){ setDir(b, b.x-turrets[bi].x, b.y-turrets[bi].y); return; }
+    }
+    const [qx,qy] = corpsePush(b);
+    let mod = Math.max(1, 200/(b.cwd||1));
+    const mPush=Math.hypot(qx,qy), mPull=Math.hypot(px,py);
+    if (mPush>0 && mPull>0 && mPull/mPush <= 1.03) mod *= 1.03*mPush/mPull;
+    setDir(b, qx + px*mod, qy + py*mod);
+  }
+},
+{
+  id:"orbit", era:"new", label:"Range-edge crawlers",
+  desc:"Bugs that know how far a turret shoots. Inside coverage they add a <b>tangential</b> component that "+
+       "peaks right at the range boundary, so instead of charging the muzzle they skate around the rim of "+
+       "the circle hunting for a seam between two turrets. Overlapping fields of fire stop being nice-to-have "+
+       "and become the whole game.",
+  every:2,
+  params:{ tan:P(2.4,0,8,0.1,"tangent force"), band:P(0.45,0.05,1,0.02,"band width"),
+           pullW:P(1,0,4,0.05,"well pull") },
+  step(b,p){
+    let [px,py] = pullSum(b, 0.001, 1, false);
+    const pn = Math.hypot(px,py)||1; px/=pn; py/=pn;
+    let vx = px*p.pullW.v, vy = py*p.pullW.v;
+    for (let j=0;j<turrets.length;j++){
+      const t=turrets[j];
+      if (t.status !== 1 || !isFinite(t.range)) continue;
+      const dx=b.x-t.x, dy=b.y-t.y, d=Math.hypot(dx,dy)||1e-4;
+      if (d > t.range*1.35) continue;
+      // strength peaks at d == range
+      const w = Math.exp(-Math.pow((d - t.range)/(t.range*p.band.v), 2));
+      let tx = -dy/d, ty = dx/d;                       // tangent
+      if (tx*px + ty*py < 0){ tx=-tx; ty=-ty; }        // pick the way that heads toward the well
+      vx += tx*p.tan.v*w; vy += ty*p.tan.v*w;
+    }
+    setDir(b, vx, vy);
+  }
+},
+{
+  id:"levy", era:"new", label:"Lévy scouts",
+  desc:"Heavy-tailed random walk blended with the pull: mostly small corrections, but occasionally a bug "+
+       "commits to a long straight dash in a random direction before resuming. Real foraging insects do this. "+
+       "Visually the swarm looks like it's <b>searching</b> rather than homing, and a few outliers always end "+
+       "up somewhere you didn't defend.",
+  every:1,
+  params:{ alpha:P(1.4,1.05,3,0.05,"tail (low = wilder)"), chance:P(0.02,0,0.3,0.005,"dash chance"),
+           dashW:P(2.2,0,6,0.1,"dash weight"), pullW:P(1.6,0,6,0.1,"well pull") },
+  step(b,p){
+    if (b.dashT === undefined){ b.dashT=0; b.dashX=0; b.dashY=0; }
+    if (b.dashT <= 0 && Math.random() < p.chance.v){
+      const th = Math.random()*Math.PI*2;
+      b.dashX = Math.cos(th); b.dashY = Math.sin(th);
+      b.dashT = Math.ceil(3 * Math.pow(Math.random(), -1/(p.alpha.v-1)));   // Pareto
+      b.dashT = Math.min(b.dashT, 400);
+    }
+    let [px,py] = pullSum(b, 0.001, 1, false);
+    const pn = Math.hypot(px,py)||1; px/=pn; py/=pn;
+    let vx = px*p.pullW.v, vy = py*p.pullW.v;
+    if (b.dashT > 0){ vx += b.dashX*p.dashW.v; vy += b.dashY*p.dashW.v; b.dashT--; }
+    setDir(b, vx, vy);
+  }
+},
+{
+  id:"inertia", era:"new", label:"Heavy bugs (momentum)",
+  desc:"The original renormalises velocity to a constant every frame, which is why bugs turn on a dime. "+
+       "Here the steering force accelerates a mass instead, with drag. Bugs <b>bank</b> into turns, overshoot "+
+       "the well and loop back, and pile up against a corpse wall with real momentum. Completely changes lead "+
+       "prediction for the turrets, which is why 0.1.9 dropped fireLoops from 4 to 2.",
+  every:1,
+  params:{ acc:P(0.55,0.02,3,0.01,"accel"), drag:P(0.94,0.7,1,0.005,"drag"),
+           top:P(4.5,1,14,0.1,"top speed"), pullW:P(1,0,4,0.05,"well pull") },
+  step(b,p){
+    let [px,py] = pullSum(b, 0.001, 1+liveBugs/700, false);
+    const [qx,qy] = corpsePush(b);
+    let mod = Math.max(1, 200/(b.cwd||1));
+    let fx = qx*3 + px*mod*50*p.pullW.v, fy = qy*3 + py*mod*50*p.pullW.v;
+    const fn = Math.hypot(fx,fy)||1; fx/=fn; fy/=fn;
+    b.dx = (b.dx + fx*p.acc.v) * p.drag.v;
+    b.dy = (b.dy + fy*p.acc.v) * p.drag.v;
+    const s = Math.hypot(b.dx,b.dy);
+    if (s > p.top.v){ b.dx *= p.top.v/s; b.dy *= p.top.v/s; }
+  }
+},
+{
+  id:"tunnel", era:"new", label:"Wall-testers",
+  desc:"Each bug remembers the closest it has ever got to its target. If it stops improving for a few "+
+       "re-plans it decides it's blocked and commits to a fixed sidestep (left or right, chosen once at "+
+       "birth) until it starts making progress again. That is wall-following, and it means a sloppy line of "+
+       "turrets gets <b>probed and defeated</b> rather than charged. Half the swarm goes left, half goes right.",
+  every:4,
+  params:{ patience:P(3,1,20,1,"re-plans before sidestep"), turn:P(75,0,120,5,"sidestep °"),
+           relief:P(2,0,20,0.5,"progress needed px") },
+  step(b,p){
+    if (b.best === undefined){ b.best=1e9; b.stuck=0; b.side = Math.random()<0.5?-1:1; }
+    let [px,py] = pullSum(b, 0.001, 1+liveBugs/700, false);
+    const d = b.cwd || 1e9;
+    if (d < b.best - p.relief.v){ b.best = d; b.stuck = 0; } else { b.stuck++; }
+    const [qx,qy] = corpsePush(b);
+    let vx = qx*3 + px*50, vy = qy*3 + py*50;
+    if (b.stuck > p.patience.v){
+      const a = b.side * p.turn.v * Math.PI/180;
+      const ca=Math.cos(a), sa=Math.sin(a);
+      const rx = vx*ca - vy*sa, ry = vx*sa + vy*ca;
+      vx = rx; vy = ry;
+    }
+    setDir(b, vx, vy);
+  }
+},
+{
+  id:"vortex", era:"new", label:"Cyclone",
+  desc:"The pull vector is simply rotated by a fixed angle, optionally tightening as the bug closes. Bugs "+
+       "<b>spiral</b> into a well instead of beelining, which means a turret's useful position is no longer "+
+       "on the line between spawn and target — it's on the spiral arm. One line of code, totally different "+
+       "board. Set swirl to 90° for a permanent orbit that never lands.",
+  every:2,
+  params:{ swirl:P(42,-90,90,1,"swirl °"), tighten:P(0.5,0,2,0.05,"tighten near target"),
+           push:P(3,0,20,0.5,"corpse push") },
+  step(b,p){
+    let [px,py] = pullSum(b, 0.001, 1+liveBugs/700, false);
+    const closeness = Math.min(1, 260/((b.cwd||1)+1));
+    const a = (p.swirl.v * (1 - p.tighten.v*closeness)) * Math.PI/180;
+    const ca=Math.cos(a), sa=Math.sin(a);
+    const rx = px*ca - py*sa, ry = px*sa + py*ca;
+    const [qx,qy] = corpsePush(b);
+    setDir(b, qx*p.push.v + rx*50, qy*p.push.v + ry*50);
+  }
+},
+{
+  id:"lanes", era:"new", label:"Flanking lanes",
+  desc:"At birth a bug picks a lateral offset and drives at a waypoint <b>beside</b> its target rather than "+
+       "at it, only turning in once it's abeam. Instead of one fat column you get two or four clean lanes "+
+       "that converge at the last second, so a single well-placed turret can no longer cover the whole "+
+       "approach. Cheap to compute and it reads instantly on screen.",
+  every:3,
+  params:{ offset:P(200,0,500,5,"lane offset"), commit:P(1.15,1,3,0.05,"turn-in ×offset"),
+           lanes:P(2,1,8,1,"lane count") },
+  init(b){ if(b){ b.lane = undefined; b.wayX = undefined; } },
+  step(b,p){
+    if (b.lane === undefined){
+      const n = Math.max(1, Math.round(p.lanes.v));
+      const k = Math.floor(Math.random()*n);
+      b.lane = (n===1) ? 0 : (k/(n-1))*2 - 1;          // -1 .. +1
+    }
+    let [px,py] = pullSum(b, 0.001, 1+liveBugs/700, false);
+    const w = wells[b.tgt];
+    if (w && w.status===1){
+      // The waypoint must be fixed in world space. Deriving the perpendicular
+      // from the bug's live position instead makes the waypoint orbit the well
+      // and the bug spirals out forever — so it's pinned on first sight of a target.
+      if (b.wayX === undefined || b.wayTgt !== b.tgt){
+        const dx = w.x-b.x, dy = w.y-b.y, d = Math.hypot(dx,dy)||1e-4;
+        b.wayX = w.x + (-dy/d)*p.offset.v*b.lane;
+        b.wayY = w.y + ( dx/d)*p.offset.v*b.lane;
+        b.wayTgt = b.tgt;
+      }
+      const d = Math.hypot(w.x-b.x, w.y-b.y);
+      if (d > p.offset.v*p.commit.v){
+        const ox = b.wayX-b.x, oy = b.wayY-b.y, od = Math.hypot(ox,oy)||1e-4;
+        px = ox/(od*od); py = oy/(od*od);   // same 1/d² scale the corpse push balances against
+      }
+    }
+    const [qx,qy] = corpsePush(b);
+    setDir(b, qx*3 + px*50, qy*3 + py*50);
+  }
+},
+];
+
+
+/* -------------------------------------------------------------------------
+   PALETTE — keep in step with the :root CSS variables above
+   ---------------------------------------------------------------------- */
+const PAL = {
+  paper:"#EDE9E1", ink:"#2B2723", muted:"#7A7266", line:"#C9C2B6", accent:"#1F7A6B",
+  bug:"#B5441C",                       // the threat runs warm
+  bugPanic:"#E8C547",
+  corpse:"rgba(122,114,102,0.42)",
+  well:"#33413F", wellRing:"#B9B2A5", pipe:"#A9A296",
+  oil:"rgba(58,50,42,0.10)",
+  bullet:"#2B2723",
+  boom:"#F2B134",
+  blastFill:"242,177,52", blastEdge:"208,106,52",
+  trail:"rgba(181,68,28,0.26)",
+  beam:"255,255,255", beamCore:"#EAFBF0",
+  ok:"#2E9E5B", bad:"#C0392B"
+};
+
+/* -------------------------------------------------------------------------
+   TURRET KINDS  (new — none of these existed in the archive)
+
+   cost / range / reload are live editable values. The `*X` fields are the
+   version-relative baselines they get re-derived from whenever you switch
+   version, so a gun still costs what 0.0.3 charged and what 0.1.9 charges.
+   ---------------------------------------------------------------------- */
+const TK = {
+  gun: {
+    label:"Gun", color:"#3D4A4D", costX:1, rangeX:1, reloadX:1, healthX:1,
+    cost:P(300,0,6000,10,"cost"), range:P(160,20,1600,10,"range"), reload:P(5,1,600,1,"cooldown"),
+    health:P(100,1,2000,5,"health"),
+    bulletSpeed:P(12,2,60,0.5,"bullet speed"), fireLoops:P(2,0,12,1,"lead solve steps"),
+    blurb:"The original. Leads its target and fires a single bullet. The toughest "+
+          "emplacement you have, which is what makes it the thing you put in front."
+  },
+  laser: {
+    label:"Laser", color:"#2E9E5B", costX:3, rangeX:0, reloadX:18, healthX:0.8, infinite:true,
+    cost:P(900,0,9000,10,"cost"), reload:P(90,1,900,1,"cooldown"),
+    health:P(80,1,2000,5,"health"),
+    beamW:P(5,1,30,0.5,"beam width"), dwell:P(9,2,40,1,"beam dwell"),
+    scan:P(6,1,60,1,"search refresh"),
+    blurb:"<b>Unlimited range.</b> Scans every bearing for the ray that skewers the most "+
+          "bugs at once, then burns everything on it. Your own buildings block the beam, "+
+          "so where you put it decides which lanes it can ever cover. The thin green line "+
+          "is its current solution — where it fires the moment it comes off cooldown."
+  },
+  mortar: {
+    label:"Mortar", color:"#33658A", costX:2.2, rangeX:2.4, reloadX:13, healthX:0.7,
+    cost:P(660,0,9000,10,"cost"), range:P(384,40,2400,10,"range"), reload:P(65,1,900,1,"cooldown"),
+    health:P(70,1,2000,5,"health"),
+    blast:P(75,20,220,5,"blast radius"), shellSpeed:P(6,1,20,0.5,"shell speed"),
+    arc:P(0.55,0,1.4,0.01,"arc height"),
+    blurb:"Lobs a shell on a high arc at the densest cluster in range, leading it by the "+
+          "flight time. Long reach, big splash, but the shell is slow enough that a fast "+
+          "swarm can walk out from under it."
+  },
+  air: {
+    label:"Air strike", color:"#D06A34", costX:5, rangeX:4.5, reloadX:52, healthX:0.5,
+    cost:P(1500,0,20000,10,"cost"), range:P(720,80,4000,10,"range"), reload:P(260,1,2000,5,"cooldown"),
+    health:P(50,1,2000,5,"health"),
+    blast:P(150,50,400,5,"blast radius"), delay:P(55,10,200,5,"time on target"),
+    blurb:"Searches its whole radius for the circle covering the most bugs that "+
+          "contains <b>none of your own buildings</b>, paints it, and levels it after a "+
+          "delay. If no safe circle exists it holds fire. The delay is real — a "+
+          "committed swarm can clear the ring before it lands. Half the hull of a gun: "+
+          "it reaches across the map, so anything that reaches it is already too close."
+  }
+};
+const KIND_ORDER = ["gun","laser","mortar","air"];
+const kCost   = k => VF.economy ? TK[k].cost.v : 0;
+const kRange  = k => TK[k].infinite ? Infinity : TK[k].range.v;
+const kReload = k => Math.round(TK[k].reload.v);
+const kHealth = k => Math.max(1, Math.round(TK[k].health.v));
+
+/* Re-derive the editable weapon values from the version's own economy. */
+function retuneKinds(){
+  for (const k of KIND_ORDER){
+    const K = TK[k];
+    K.cost.v = Math.round(VC.turretCost * K.costX);
+    if (K.range) K.range.v = Math.round(VC.turretRange * K.rangeX);
+    K.reload.v = Math.max(1, Math.round(VC.reload * K.reloadX));
+    K.health.v = Math.max(1, Math.round(VC.targetHealth * K.healthX));
+  }
+  TK.gun.bulletSpeed.v = VC.bulletSpeed;
+  TK.gun.fireLoops.v   = VC.fireLoops;
+}
+
+/* -------------------------------------------------------------------------
+   TURRET ATTRACTION (new) — a turret pulls on bugs in proportion to how many
+   it has killed, on exactly the same 1/d² + linear law the wells use. A tower
+   that racks up kills starts drawing the swarm to itself, which feeds back:
+   more bugs in range, more kills, more pull. Set to 0 to switch it off.
+   ---------------------------------------------------------------------- */
+const PULL = {
+  perKill: P(0.01, 0, 0.2, 0.001, "pull per kill")
+};
+
+/* =========================================================================
+   ENGINE
+   ====================================================================== */
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const trailC = document.createElement("canvas");
+const tctx = trailC.getContext("2d");
+
+let BAR_H = 34;
+let V, VC, VF, M;                       // version, its cfg, its feat, movement model
+let bugs=[], bullets=[], wells=[], turrets=[], pipes=[], oilFields=[], booms=[], freshDeaths=[];
+let shells=[], blasts=[], beams=[];     // mortar / air-strike ordnance and laser beams
+let wrecks=[];                          // destroyed emplacements, drawn but inert
+let liveBugs=0, totalBugs=0, kills=0, score=0, money=0, oil=0;
+let genCount=0, genTimer=0, bugsOn=false, frameCounter=0, minLiveBug=0, minLiveBullet=0;
+let paused=false, observe=false, showTrails=false, showVec=false, simSpeed=1, spawnMode="corner";
+let fence=true;   // the originals had no bounds at all — a corpse pile between spawn and
+                  // target flings bugs clean off the canvas. Faithful, but useless to watch.
+let tPlace=false, wPlace=false, shiftDown=false, tKind="gun";
+let mouse=[0,0], down=false, dragFrom=null, dragging=false;
+let terrain=null, terrainMaxE=2;
+const fps=[0,0,0,0,0,0,0,0,0,0];
+
+const dist=(ax,ay,bx,by)=>Math.hypot(ax-bx,ay-by);
+const liveTurrets=()=>{ let n=0; for(const t of turrets) if(t.status===1) n++; return n; };
+
+/* ---- pathing helpers used by every model ------------------------------- */
+
+/* Faithful port of wellPull(): inverse-square + optional linear term, summed
+   over every live target. `courage` folded in per-iteration when inLoop is set
+   (that compounding was 0.0.3/0.0.5 behaviour) or once at the end otherwise.
+   `seek` enables 0.1.9's sticky-target hysteresis. Also caches b.cwd/b.tgt. */
+function pullSum(b, lin, courage, inLoop, seek){
+  let px=0, py=0;
+  let best, bi;
+  if (seek !== undefined && wells[b.tgt] && wells[b.tgt].status===1){
+    best = dist(b.x,b.y,wells[b.tgt].x,wells[b.tgt].y); bi = b.tgt;
+  } else { best = Infinity; bi = -1; }
+  for (let j=0;j<wells.length;j++){
+    const w = wells[j];
+    if (w.status !== 1) continue;
+    const dx = w.x-b.x, dy = w.y-b.y;
+    const d = Math.hypot(dx,dy) || 1e-4;
+    if (seek !== undefined){ if (d < best*seek){ best=d; bi=j; } }
+    else if (d < best){ best=d; bi=j; }
+    px += lin*dx/d + dx/(d*d);
+    py += lin*dy/d + dy/(d*d);
+    if (inLoop){ px *= courage; py *= courage; }
+  }
+  if (!inLoop && courage !== 1){ px *= courage; py *= courage; }
+
+  // Turrets attract too, weighted by their kill count — same law as the wells,
+  // so `perKill` is literally "how much of one well is one kill worth".
+  const w = PULL.perKill.v;
+  if (w > 0){
+    let tx=0, ty=0;
+    for (let j=0;j<turrets.length;j++){
+      const t = turrets[j];
+      if (t.status !== 1) continue;      // a wreck stops drawing the swarm
+      const k = t.kills * w;
+      if (k <= 0) continue;
+      const dx = t.x-b.x, dy = t.y-b.y;
+      const d = Math.hypot(dx,dy) || 1e-4;
+      tx += k*(lin*dx/d + dx/(d*d));
+      ty += k*(lin*dy/d + dy/(d*d));
+    }
+    px += tx*courage; py += ty*courage;
+  }
+
+  b.cwd = (bi<0) ? canvas.width*50 : best;
+  if (bi >= 0) b.tgt = bi;
+  return [px,py];
+}
+
+/* Faithful port of deathPush(): every corpse in the array, 1/d², no cutoff. */
+function corpsePush(b){
+  let qx=0, qy=0;
+  for (let j=0;j<bugs.length;j++){
+    const o = bugs[j];
+    if (o.status !== 0 || o === b) continue;
+    const dx = o.x-b.x, dy = o.y-b.y;
+    const d = Math.hypot(dx,dy) || 1e-4;
+    qx -= dx/(d*d); qy -= dy/(d*d);
+  }
+  return [qx,qy];
+}
+
+/* renormalise to the version's fixed bug speed — the original's signature move */
+function setDir(b, vx, vy){
+  const m = Math.hypot(vx,vy);
+  if (m > 0){ b.dx = vx*VC.bugSpeed/m; b.dy = vy*VC.bugSpeed/m; }
+}
+
+/* ---- spatial hash (new models only; historical math stays O(n·corpses)) -- */
+const HASH = {
+  cell:60, map:new Map(),
+  build(){
+    this.map.clear();
+    for (let i=0;i<bugs.length;i++){
+      const b=bugs[i]; if (b.status!==1) continue;
+      const k = ((b.x/this.cell)|0) + "," + ((b.y/this.cell)|0);
+      let a = this.map.get(k); if(!a){ a=[]; this.map.set(k,a); }
+      a.push(b);
+    }
+  },
+  near(x,y,r,cb){
+    const c=this.cell, span=Math.ceil(r/c);
+    const cx=(x/c)|0, cy=(y/c)|0;
+    for (let i=-span;i<=span;i++) for (let j=-span;j<=span;j++){
+      const a=this.map.get((cx+i)+","+(cy+j));
+      if (a) for (let k=0;k<a.length;k++) cb(a[k]);
+    }
+  }
+};
+
+/* ---- pheromone field ---------------------------------------------------- */
+const PH = {
+  res:14, w:0, h:0, a:null,
+  reset(){ this.w=Math.ceil(canvas.width/this.res)+2; this.h=Math.ceil(canvas.height/this.res)+2;
+           this.a=new Float32Array(this.w*this.h); },
+  idx(gx,gy){ return Math.max(0,Math.min(this.w-1,gx)) + Math.max(0,Math.min(this.h-1,gy))*this.w; },
+  add(x,y,v){ if(!this.a) this.reset(); this.a[this.idx((x/this.res)|0,(y/this.res)|0)] += v; },
+  decay(k){ if(!this.a) this.reset(); const a=this.a; for(let i=0;i<a.length;i++) a[i]*=k; },
+  at(gx,gy){ return this.a[this.idx(gx,gy)]; },
+  grad(x,y){
+    if(!this.a) this.reset();
+    const gx=(x/this.res)|0, gy=(y/this.res)|0;
+    let bx=0, by=0, best=this.at(gx,gy);
+    for (let i=-1;i<=1;i++) for (let j=-1;j<=1;j++){
+      if(!i&&!j) continue;
+      const v=this.at(gx+i,gy+j);
+      if (v>best){ best=v; bx=i; by=j; }
+    }
+    const n=Math.hypot(bx,by)||1;
+    return [bx/n, by/n];
+  },
+  draw(){
+    if(!this.a) return;
+    let mx=0; for(let i=0;i<this.a.length;i++) if(this.a[i]>mx) mx=this.a[i];
+    if (mx<=0) return;
+    for (let gy=0;gy<this.h;gy++) for (let gx=0;gx<this.w;gx++){
+      const v=this.a[this.idx(gx,gy)]/mx;
+      if (v<0.03) continue;
+      ctx.fillStyle = "rgba(0,149,221,"+(v*0.35).toFixed(3)+")";
+      ctx.fillRect(gx*this.res, gy*this.res, this.res, this.res);
+    }
+  }
+};
+
+
+/* =========================================================================
+   SETUP / RESET
+   ====================================================================== */
+function resize(){
+  BAR_H = document.getElementById("bar").offsetHeight;
+  canvas.width  = Math.max(320, window.innerWidth);
+  canvas.height = Math.max(240, window.innerHeight - BAR_H);
+  canvas.style.marginTop = BAR_H + "px";
+  trailC.width = canvas.width; trailC.height = canvas.height;
+  PH.reset();
+}
+
+function reset(){
+  bugs=[]; bullets=[]; wells=[]; turrets=[]; pipes=[]; oilFields=[]; booms=[]; freshDeaths=[];
+  shells=[]; blasts=[]; beams=[]; wrecks=[];
+  liveBugs=0; totalBugs=0; kills=0; score=0; oil=0;
+  money = VC.money; genCount=0; genTimer=0; frameCounter=0; minLiveBug=0; minLiveBullet=0;
+  paused=false; dragging=false; dragFrom=null; down=false;
+  PH.reset();
+  tctx.clearRect(0,0,trailC.width,trailC.height);
+
+  if (VF.oil) randomOil();
+  if (VF.terrain) randomTerrain();
+
+  if (!VF.wells){
+    // 0.0.1 - 0.1.2: one fixed base in the middle, bugs on immediately
+    wells.push({ x:canvas.width/2, y:canvas.height/2, health:VC.targetHealth,
+                 r:30, status:1, output:0, w:20 });
+    bugsOn = true;
+    tPlace = true; wPlace = false;
+  } else {
+    bugsOn = false;
+    tPlace = false; wPlace = true;
+  }
+  if (M.init) M.init();
+}
+
+/* =========================================================================
+   WORLD GENERATION
+   ====================================================================== */
+function randomOil(){
+  if (VF.oilBig){                      // 0.1.2 - 0.1.6: 30 fat blobs
+    for (let i=0;i<30;i++)
+      oilFields.push({ x:(0.1+0.8*Math.random())*canvas.width,
+                       y:(0.1+0.8*Math.random())*canvas.height,
+                       r:20+Math.random()*80 });
+  } else {                             // 0.1.7+: 300 small ones walked in a chain
+    for (let i=0;i<300;i++){
+      let x = Math.random()*canvas.width, y = Math.random()*canvas.height;
+      if (Math.random()>0.1 && i>=1){
+        const th = Math.random()*6.28, r = 10+Math.random()*33;
+        x = oilFields[i-1].x + r*Math.cos(th);
+        y = oilFields[i-1].y + r*Math.sin(th);
+      }
+      oilFields.push({x,y,r:10});
+    }
+  }
+}
+
+/* 0.1.0's terrain generator — written, commented out, never shipped */
+function randomTerrain(){
+  const res=10, TX=Math.ceil(canvas.width/res)+1, TY=Math.ceil(canvas.height/res)+1;
+  terrain=[]; terrainMaxE=2;
+  for (let x=0;x<TX;x++){ terrain[x]=[]; for(let y=0;y<TY;y++) terrain[x][y]=1; }
+  for (let y=1;y<TY;y++) for (let x=1;x<TX;x++){
+    const up = Math.sign(terrain[x][y-1]-terrain[x-1][y-1]);
+    const rnd = up*(Math.random()-0.25);
+    const n = (terrain[x-1][y]+terrain[x-1][y-1]+terrain[x-1][y]+(terrain[x-1][y+1]||1))/4;
+    terrain[x][y] = Math.max(0, n+rnd);
+    if (terrain[x][y] > terrainMaxE) terrainMaxE = terrain[x][y];
+  }
+  terrain.res = res; terrain.TX = TX; terrain.TY = TY;
+}
+
+function circleOverlap(d,r1,r2){
+  const r=Math.min(r1,r2), R=Math.max(r1,r2);
+  if (d<=R-r) return Math.PI*r*r;
+  return r*r*Math.acos((d*d+r*r-R*R)/(2*d*r))
+       + R*R*Math.acos((d*d+R*R-r*r)/(2*d*R))
+       - 0.5*Math.sqrt((-d+r+R)*(d+r-R)*(d-r+R)*(d+r+R));
+}
+
+/* =========================================================================
+   ENTITIES
+   ====================================================================== */
+function spawnPoint(){
+  const w=canvas.width, h=canvas.height;
+  switch(spawnMode){
+    case "edges": {
+      const s = (Math.random()*4)|0;
+      if (s===0) return [Math.random()*w, 2];
+      if (s===1) return [Math.random()*w, h-2];
+      if (s===2) return [2, Math.random()*h];
+      return [w-2, Math.random()*h];
+    }
+    case "top":  return [Math.random()*w, 2];
+    case "ring": { const th=Math.random()*6.283, R=Math.min(w,h)*0.48;
+                   return [w/2+R*Math.cos(th), h/2+R*Math.sin(th)]; }
+    default:     return [Math.random()*w/10, Math.random()*h/10];   // 0.0.1 behaviour
+  }
+}
+
+function makeBug(){
+  const [x,y] = spawnPoint();
+  liveBugs++; totalBugs++;
+  const b = { x, y, dx:(Math.random()-0.5)*VC.bugSpeed, dy:(Math.random()-0.5)*VC.bugSpeed,
+              status:1, shotAt:0, pStep:frameCounter % Math.max(1,planEvery()),
+              tgt:0, cwd:0, px:x, py:y };
+  if (M.init) M.init(b);
+  bugs.push(b);
+}
+
+function makeTurret(x,y,ax,ay,bx,by,kind){
+  kind = kind || "gun";
+  turrets.push({ x, y, kind, dx:0, dy:0, AX:ax||0, AY:ay||0, BX:bx||0, BY:by||0,
+                 optX:0, optY:0, range:kRange(kind), kills:0, hold:0, aim:null,
+                 status:1, health:kHealth(kind), maxHealth:kHealth(kind),
+                 reloadCounter:kReload(kind), reloadTime:kReload(kind) });
+  if (VF.pipes){ const n = nearestBuilding(x,y); if (n) pipes.push({x1:x,y1:y,x2:n[0],y2:n[1]}); }
+}
+
+function makeWell(x,y){
+  const w = { x, y, health:VC.targetHealth, r:30, status:1, output:0, w:20 };
+  for (let j=0;j<oilFields.length;j++){
+    const f=oilFields[j], d=dist(x,y,f.x,f.y);
+    if (d <= f.r + w.r) w.output += Math.round(circleOverlap(d, w.r, f.r));
+  }
+  wells.push(w);
+  if (VF.pipes){ const n = nearestBuilding(x,y); if (n) pipes.push({x1:x,y1:y,x2:n[0],y2:n[1]}); }
+}
+
+function nearestBuilding(x,y){
+  let bx=null, by=null, bd=Infinity;
+  for (const w of wells) if (w.status===1){ const d=dist(x,y,w.x,w.y); if(d<bd){bd=d;bx=w.x;by=w.y;} }
+  for (const t of turrets) if (t.status===1){ const d=dist(x,y,t.x,t.y); if(d<bd){bd=d;bx=t.x;by=t.y;} }
+  return bx===null ? null : [bx,by,bd];
+}
+
+function killBug(i,status,src){
+  const b = bugs[i];
+  b.status = status; b.dx = 0; b.dy = 0;
+  liveBugs--; kills++;
+  if (src) src.kills++;              // feeds that turret's pull on the swarm
+  freshDeaths.push([b.x,b.y,0]);
+}
+
+/* =========================================================================
+   SIMULATION
+   ====================================================================== */
+function planEvery(){
+  return (M.params && M.params.step) ? Math.max(1, Math.round(M.params.step.v)) : (M.every||1);
+}
+
+function bugGen(){
+  if (!bugsOn) return;
+  if (VC.genLaw === "v001"){
+    // 0.0.1/0.0.2: Math.min(10, 100 - frame/100) — starts slow, then floors negative
+    // and effectively spawns every frame. Left exactly as written.
+    if (genCount >= genTimer){ makeBug(); genCount = 0; }
+    genCount++;
+    genTimer = Math.min(10, 100 - Math.round(frameCounter/100));
+  } else {
+    if (genCount >= genTimer){ makeBug(); genCount = 0; }
+    genCount++;
+    genTimer = Math.max(VC.minGen, VC.initGen - Math.round(frameCounter/VC.stepGen));
+  }
+}
+
+function bugCrawl(){
+  const every = planEvery();
+  const phase = frameCounter % every;
+  const p = M.params || {};
+  minLiveBug = 0;
+  if (M.needsHash) HASH.build();
+  if (M.pre) M.pre(p);
+
+  for (let i=0;i<bugs.length;i++){
+    const b = bugs[i];
+    if (b.status !== 1) continue;
+    if (minLiveBug === 0) minLiveBug = i;
+
+    b.px = b.x; b.py = b.y;
+    b.x += b.dx;
+    b.y += b.dy;
+
+    // soft fence: only acts once a bug is already off-canvas, so on-screen
+    // behaviour is bit-identical to the unfenced original
+    if (fence){
+      const m = 4;
+      if (b.x < m)              { b.x = m;              b.dx = Math.abs(b.dx); }
+      if (b.x > canvas.width-m) { b.x = canvas.width-m; b.dx = -Math.abs(b.dx); }
+      if (b.y < m)              { b.y = m;              b.dy = Math.abs(b.dy); }
+      if (b.y > canvas.height-m){ b.y = canvas.height-m;b.dy = -Math.abs(b.dy); }
+    }
+
+    if (b.pStep % every === phase) M.step(b, p);
+    if (M.post) M.post(b, p);
+    if (b.shotAt > 0) b.shotAt--;
+  }
+  // keep each death visible for exactly one full re-plan cycle, so every bug
+  // gets to react to it exactly once regardless of which phase it re-plans on
+  for (let k=0;k<freshDeaths.length;k++) freshDeaths[k][2]++;
+  freshDeaths = freshDeaths.filter(d => d[2] < every);
+}
+
+function turretFire(){
+  for (let i=0;i<turrets.length;i++){
+    const t = turrets[i];
+    if (t.status !== 1) continue;
+    if (t.kind === "laser") laserPreview(t);
+
+    // A loaded tower with no valid solution (an air strike that can't find a
+    // circle clear of our own buildings, say) would otherwise re-run its whole
+    // search every frame. `hold` backs it off without touching the reload
+    // clock, so the tower keeps reading as "ready" instead of visibly
+    // stuttering its cooldown ring backwards.
+    if (t.hold > 0){ t.hold--; continue; }
+    if (t.reloadCounter < t.reloadTime){ t.reloadCounter++; continue; }
+
+    let fired;
+    switch (t.kind){
+      case "laser":  fired = fireLaser(t);  break;
+      case "mortar": fired = fireMortar(t); break;
+      case "air":    fired = callStrike(t); break;
+      default:       fired = fireGun(t);    break;
+    }
+    if (fired) t.reloadCounter = 0;
+    else if (t.kind !== "gun") t.hold = 12;
+  }
+}
+
+function fireGun(t){
+  for (let j=0;j<bugs.length;j++){
+    const b = bugs[j];
+    if (b.status !== 1) continue;
+    if (VF.leadShots && b.shotAt > 0) continue;
+    if (dist(t.x,t.y,b.x,b.y) <= t.range){ fireBullet(t,b); return true; }
+  }
+  return false;
+}
+
+/* ---- shared targeting -------------------------------------------------- */
+
+/* Live bugs within `range` of (cx,cy), positions projected `lead` frames
+   forward so slow ordnance can aim where the swarm is going. */
+function bugsNear(cx,cy,range,lead){
+  const out = [];
+  for (let j=0;j<bugs.length;j++){
+    const b = bugs[j];
+    if (b.status !== 1) continue;
+    const x = b.x + (lead ? b.dx*lead : 0), y = b.y + (lead ? b.dy*lead : 0);
+    if (dist(cx,cy,x,y) <= range) out.push({b,x,y,i:j});
+  }
+  return out;
+}
+
+/* Is any of our own stuff inside a blast of `r` centred at (x,y)? */
+function friendlyInBlast(x,y,r){
+  for (const w of wells)   if (w.status===1 && dist(x,y,w.x,w.y) < r + w.w*0.71) return true;
+  for (const t of turrets) if (t.status===1 && dist(x,y,t.x,t.y) < r + 11) return true;
+  return false;
+}
+
+/* Max-coverage circle: try a circle centred on each candidate bug, keep the
+   one covering the most, then refine to the centroid of what it covered (which
+   usually picks up one or two extra). Rejects any centre that would catch a
+   friendly building when `safe` is set. */
+function bestBlastSpot(cx,cy,range,blastR,safe,lead){
+  const cand = bugsNear(cx,cy,range,lead);
+  if (!cand.length) return null;
+  const stride = Math.max(1, Math.ceil(cand.length/140));   // cap the search
+  let bx=0, by=0, bn=0;
+
+  const score = (x,y) => {
+    if (dist(cx,cy,x,y) > range) return -1;
+    if (safe && friendlyInBlast(x,y,blastR)) return -1;
+    let n = 0;
+    for (let k=0;k<cand.length;k++)
+      if (dist(x,y,cand[k].x,cand[k].y) <= blastR) n++;
+    return n;
+  };
+
+  for (let i=0;i<cand.length;i+=stride){
+    const n = score(cand[i].x, cand[i].y);
+    if (n > bn){ bn = n; bx = cand[i].x; by = cand[i].y; }
+  }
+  if (bn <= 0) return null;
+
+  for (let pass=0; pass<2; pass++){          // centroid refinement
+    let sx=0, sy=0, n=0;
+    for (let k=0;k<cand.length;k++)
+      if (dist(bx,by,cand[k].x,cand[k].y) <= blastR){ sx+=cand[k].x; sy+=cand[k].y; n++; }
+    if (!n) break;
+    const nx = sx/n, ny = sy/n;
+    const ns = score(nx,ny);
+    if (ns >= bn){ bn = ns; bx = nx; by = ny; } else break;
+  }
+  return [bx,by,bn];
+}
+
+/* ---- laser -------------------------------------------------------------- */
+
+/* How far along a ray from t can we see before one of our own buildings gets
+   in the way? Returns the blocking distance (Infinity if the lane is clear). */
+function beamBlockedAt(t,ux,uy,halfW){
+  let stop = Infinity;
+  const consider = (x,y,rad) => {
+    const along = (x-t.x)*ux + (y-t.y)*uy;
+    if (along <= 0 || along >= stop) return;
+    const perp = Math.abs((x-t.x)*(-uy) + (y-t.y)*ux);
+    if (perp < halfW + rad) stop = along;
+  };
+  for (const w of wells)  if (w.status===1) consider(w.x,w.y,w.w*0.5);
+  for (const o of turrets) if (o !== t && o.status===1) consider(o.x,o.y,8);
+  return stop;
+}
+
+const mapReach = () => Math.hypot(canvas.width, canvas.height);
+
+/* Best bearing for a laser: the optimal line through a fixed point has to run
+   close to some bug, so the bearing to each bug is the candidate set. Range is
+   unlimited — only our own buildings bound how far the beam gets. */
+function laserSolve(t){
+  const halfW = TK.laser.beamW.v * 0.5;
+  const cand = bugsNear(t.x, t.y, t.range, 0);
+  if (!cand.length) return null;
+
+  let best = null, bestN = 0;
+  const stride = Math.max(1, Math.ceil(cand.length/180));
+  for (let i=0;i<cand.length;i+=stride){
+    const dx = cand[i].x-t.x, dy = cand[i].y-t.y, d = Math.hypot(dx,dy)||1e-4;
+    const ux = dx/d, uy = dy/d;
+    const stop = beamBlockedAt(t,ux,uy,halfW);
+    let n = 0;
+    for (let k=0;k<cand.length;k++){
+      const ax = cand[k].x-t.x, ay = cand[k].y-t.y;
+      const along = ax*ux + ay*uy;
+      if (along <= 0 || along > stop) continue;
+      if (Math.abs(ax*(-uy) + ay*ux) <= halfW + VC.bugRadius) n++;
+    }
+    if (n > bestN){ bestN = n; best = {ux, uy, stop, n}; }
+  }
+  if (!best) return null;
+  best.reach = Math.min(best.stop, mapReach());
+  best.cand = cand;
+  return best;
+}
+
+/* Keep a fresh solution on the turret so the search line can be drawn every
+   frame without re-running the scan every frame. */
+function laserPreview(t){
+  const every = Math.max(1, Math.round(TK.laser.scan.v));
+  if (frameCounter % every !== 0) return;
+  const s = laserSolve(t);
+  t.aim = s ? {ux:s.ux, uy:s.uy, reach:s.reach, n:s.n} : null;
+}
+
+function fireLaser(t){
+  const halfW = TK.laser.beamW.v * 0.5;
+  const s = laserSolve(t);
+  if (!s || s.n === 0) return false;
+  t.aim = {ux:s.ux, uy:s.uy, reach:s.reach, n:s.n};
+
+  for (let k=0;k<s.cand.length;k++){
+    const c = s.cand[k];
+    const ax = c.x-t.x, ay = c.y-t.y;
+    const along = ax*s.ux + ay*s.uy;
+    if (along <= 0 || along > s.reach) continue;
+    if (Math.abs(ax*(-s.uy) + ay*s.ux) > halfW + VC.bugRadius) continue;
+    if (bugs[c.i] === c.b && c.b.status === 1){
+      killBug(c.i,0,t);
+      score++; if (VF.economy) money++;
+      if (VF.cascade){ bugGen(); bugGen(); }
+    }
+  }
+  beams.push({ x1:t.x, y1:t.y, x2:t.x+s.ux*s.reach, y2:t.y+s.uy*s.reach,
+               w:TK.laser.beamW.v, age:0, life:TK.laser.dwell.v });
+  return true;
+}
+
+/* ---- mortar ------------------------------------------------------------- */
+function fireMortar(t){
+  const blastR = TK.mortar.blast.v, sp = TK.mortar.shellSpeed.v;
+  // Iterate the lead like the original bullet solver, but damped and keeping the
+  // last solution that worked. A cluster running away at close to shell speed
+  // pushes the ideal intercept past max range, and the undamped version diverged
+  // out of range and then refused to fire at all.
+  let lead = 0, best = null;
+  for (let n=0;n<5;n++){
+    const spot = bestBlastSpot(t.x,t.y,t.range,blastR,false,lead);
+    if (!spot) break;
+    best = spot;
+    const next = dist(t.x,t.y,spot[0],spot[1])/sp;
+    if (Math.abs(next-lead) < 1){ lead = next; break; }
+    lead = (lead + next)/2;
+  }
+  if (!best) return false;
+  const d = dist(t.x,t.y,best[0],best[1]);
+  shells.push({ x0:t.x, y0:t.y, x:best[0], y:best[1], t:0,
+                ttl:Math.max(1,Math.round(d/sp)), r:blastR, arc:true, src:t });
+  return true;
+}
+
+/* ---- air strike --------------------------------------------------------- */
+function callStrike(t){
+  const blastR = TK.air.blast.v, delay = TK.air.delay.v;
+  // lead by the delay, and refuse any circle containing our own buildings
+  const spot = bestBlastSpot(t.x,t.y,t.range,blastR,true,delay);
+  if (!spot) return false;
+  shells.push({ x0:t.x, y0:t.y, x:spot[0], y:spot[1], t:0,
+                ttl:Math.round(delay), r:blastR, arc:false, mark:true, src:t });
+  return true;
+}
+
+/* ---- ordnance in flight ------------------------------------------------- */
+function shellsFly(){
+  for (let i=shells.length-1;i>=0;i--){
+    const s = shells[i];
+    s.t++;
+    if (s.t >= s.ttl){ detonate(s.x, s.y, s.r, s.src); shells.splice(i,1); }
+  }
+  for (let i=beams.length-1;i>=0;i--) if (++beams[i].age > beams[i].life) beams.splice(i,1);
+  for (let i=blasts.length-1;i>=0;i--) if (++blasts[i].age > blasts[i].life) blasts.splice(i,1);
+}
+
+function detonate(x,y,r,src){
+  blasts.push({x, y, r, age:0, life:16});
+  for (let j=0;j<bugs.length;j++){
+    const b = bugs[j];
+    if (b.status !== 1) continue;
+    if (dist(x,y,b.x,b.y) <= r){
+      killBug(j,0,src);
+      score++; if (VF.economy) money++;
+      if (VF.cascade){ bugGen(); bugGen(); }
+    }
+  }
+}
+
+function fireBullet(t,b){
+  const speed = TK.gun.bulletSpeed.v;
+  let jx=b.x, jy=b.y, tt=0;
+  for (let n=0;n<TK.gun.fireLoops.v;n++){    // iterative lead solve, straight from the original
+    tt = dist(t.x,t.y,jx,jy)/speed;
+    jx = b.x + tt*b.dx; jy = b.y + tt*b.dy;
+  }
+  let idx = jx-t.x, idy = jy-t.y;
+  const mag = Math.hypot(idx,idy) || 1;
+  bullets.push({ x:t.x, y:t.y, dx:idx*speed/mag, dy:idy*speed/mag, status:1, src:t });
+  b.shotAt = tt+1;
+}
+
+function bulletFly(){
+  for (let i=0;i<bullets.length;i++){
+    const u = bullets[i];
+    if (u.status !== 1) continue;
+    u.x += u.dx; u.y += u.dy;
+    if (u.x<0 || u.y<0 || u.x>canvas.width || u.y>canvas.height) u.status = 0;
+  }
+}
+
+function bugBulletCD(){
+  const R = VC.bugRadius, r = 1;
+  minLiveBullet = 0;
+  for (let i=0;i<bullets.length;i++){
+    const u = bullets[i];
+    if (u.status !== 1) continue;
+    if (minLiveBullet === 0) minLiveBullet = i;
+    for (let j=0;j<bugs.length;j++){
+      const b = bugs[j];
+      if (b.status !== 1) continue;
+      if (u.x+2*r > b.x && u.x < b.x+2*R && u.y+2*r > b.y && u.y < b.y+2*R){
+        killBug(j,0,u.src);
+        if (VF.boom) booms.push([u.x,u.y]);
+        score++;
+        if (VF.economy) money++;
+        if (VF.cascade){ bugGen(); bugGen(); }
+        if (!VF.pierce){ u.status = 0; break; }
+      }
+    }
+  }
+  if (VF.winAt && score >= VF.winAt){
+    alert("YOU WIN, CONGRATS!");
+    reset();
+  }
+}
+
+function bugTargetCD(){
+  for (let i=0;i<wells.length;i++){
+    const w = wells[i];
+    if (w.status !== 1) continue;
+    for (let j=0;j<bugs.length;j++){
+      const b = bugs[j];
+      if (b.status !== 1) continue;
+      // (originals compared against a top-left rect while drawing the well
+      //  centred, so the hitbox sat half a tile down-right — centred here)
+      if (Math.abs(b.x-w.x) < w.w/2 + VC.bugRadius && Math.abs(b.y-w.y) < w.w/2 + VC.bugRadius){
+        killBug(j,2);
+        if (!observe){
+          w.health--;
+          if (w.health <= 0){ w.health = 0; w.status = 0; break; }
+        }
+      }
+    }
+  }
+}
+
+/* Bugs chew on turrets the same way they chew on wells: the bug is spent on
+   contact, the emplacement loses a point, and at zero it is off the board. */
+function bugTurretCD(){
+  for (let i=0;i<turrets.length;i++){
+    const t = turrets[i];
+    if (t.status !== 1) continue;
+    for (let j=0;j<bugs.length;j++){
+      const b = bugs[j];
+      if (b.status !== 1) continue;
+      if (Math.abs(b.x-t.x) < 7.5 + VC.bugRadius && Math.abs(b.y-t.y) < 7.5 + VC.bugRadius){
+        killBug(j,2);
+        if (!observe){
+          t.health--;
+          if (t.health <= 0){
+            t.status = 0; t.aim = null; t.health = 0;
+            wrecks.push({x:t.x, y:t.y, kind:t.kind, age:0});
+            break;                       // stop here or the rest of this frame's
+          }                              // bugs each bury it again
+        }
+      }
+    }
+  }
+}
+
+function bugsInRadius(x,y,r){
+  let n=0;
+  for (let j=0;j<bugs.length;j++){
+    const b=bugs[j];
+    if (b.status===1 && dist(x,y,b.x,b.y)<=r) n++;
+  }
+  return n;
+}
+
+/* 0.0.6's rail-seeking: sample the rail, go where the bugs are */
+function posTurrets(){
+  for (let i=0;i<turrets.length;i++){
+    const t = turrets[i];
+    if (t.status !== 1 || t.kind !== "gun") continue;   // only live guns ride rails
+    if (!(t.AX > 0 && t.dx === 0 && t.dy === 0)) continue;
+    const railLen = dist(t.AX,t.AY,t.BX,t.BY);
+    const pMax = Math.max(Math.round(railLen/5), 1);
+    let maxB = 0, opt = null;
+    for (let p=0;p<pMax;p++){
+      const x = t.AX + p*(t.BX-t.AX)/pMax, y = t.AY + p*(t.BY-t.AY)/pMax;
+      const n = bugsInRadius(x,y,t.range);
+      if (n > maxB){ maxB = n; opt = [x,y]; }
+    }
+    if (opt && maxB > 1.3*bugsInRadius(t.x,t.y,t.range)){
+      t.optX = opt[0]; t.optY = opt[1];
+      let dx = t.optX-t.x, dy = t.optY-t.y;
+      const m = Math.hypot(dx,dy);
+      if (m > 0){ t.dx = dx*6/m; t.dy = dy*6/m; }
+    }
+  }
+}
+function turretSlide(){
+  for (let i=0;i<turrets.length;i++){
+    const t = turrets[i];
+    if (t.status !== 1 || (t.dx === 0 && t.dy === 0)) continue;
+    if (dist(t.optX,t.optY,t.x,t.y) < 6){ t.x=t.optX; t.y=t.optY; t.dx=0; t.dy=0; }
+    else { t.x += t.dx; t.y += t.dy; }
+  }
+}
+
+function cleanup(){
+  const lim = VC.corpseLimit;
+  if (lim > 0){
+    const corpses = bugs.length - minLiveBug - liveBugs;
+    bugs.splice(0, Math.max(0, minLiveBug - (lim - corpses)));
+  }
+  bullets.splice(0, Math.max(0, minLiveBullet - 7));
+}
+
+function counters(){
+  fps.push(Date.now()); fps.shift();
+  frameCounter++;
+  if (wells.length >= 1) bugsOn = true;
+  let total = 0;
+  for (const w of wells) if (w.status === 1){
+    if (VF.economy) money += w.output * VC.oilPrice;
+    total += Math.max(0, w.health);
+  }
+  if (!observe && wells.length > 0 && total === 0){
+    alert("YOU LOSE. YOU WERE OUTSMARTED BY " + bugs.length + " BUGS.");
+    reset();
+  }
+}
+
+function tick(){
+  counters();
+  bugGen();
+  bugCrawl();
+  if (VF.railSlide){ posTurrets(); turretSlide(); }
+  turretFire();
+  bulletFly();
+  shellsFly();
+  bugBulletCD();
+  bugTargetCD();
+  bugTurretCD();
+  cleanup();
+}
+
+/* =========================================================================
+   RENDER
+   ====================================================================== */
+function render(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  if (VF.terrain && terrain) drawTerrain();
+  if (VF.oil) drawOil();
+  if (M.needsField) PH.draw();
+
+  if (showTrails){
+    tctx.globalCompositeOperation = "source-over";
+    tctx.fillStyle = hexA(PAL.paper, 0.045);
+    tctx.fillRect(0,0,trailC.width,trailC.height);
+    tctx.fillStyle = PAL.trail;
+    for (let i=0;i<bugs.length;i++){
+      const b=bugs[i];
+      if (b.status===1) tctx.fillRect(b.x-0.5, b.y-0.5, 1.6, 1.6);
+    }
+    ctx.drawImage(trailC,0,0);
+  }
+
+  drawPipes();
+  drawWells();
+  drawTurrets();
+  drawCorpses();
+  drawBugs();
+  drawBullets();
+  drawOrdnance();
+  drawBooms();
+  drawPlacement();
+  drawHUD();
+}
+
+function drawOil(){
+  ctx.fillStyle = PAL.oil;
+  for (let i=0;i<oilFields.length;i++){
+    ctx.beginPath();
+    ctx.arc(oilFields[i].x, oilFields[i].y, oilFields[i].r, 0, 6.2832);
+    ctx.fill();
+  }
+}
+
+function drawTerrain(){
+  ctx.font = "10px Arial";
+  for (let y=0;y<terrain.TY;y++) for (let x=0;x<terrain.TX;x++){
+    const e = terrain[x][y]/terrainMaxE;
+    const r = Math.min(255, Math.round(512*e)), g = Math.min(255, Math.round(512*(1-e)));
+    ctx.fillStyle = "rgba("+r+","+g+",0,0.6)";
+    ctx.fillText("x", x*terrain.res, y*terrain.res);
+  }
+}
+
+function drawPipes(){
+  if (!VF.pipes) return;
+  ctx.strokeStyle = PAL.pipe;
+  for (const p of pipes){ ctx.beginPath(); ctx.moveTo(p.x1,p.y1); ctx.lineTo(p.x2,p.y2); ctx.stroke(); }
+}
+
+function drawWells(){
+  for (const w of wells){
+    if (w.status !== 1) continue;
+    ctx.fillStyle = PAL.well;
+    ctx.fillRect(w.x-w.w/2, w.y-w.w/2, w.w, w.w);
+    ctx.strokeStyle = PAL.wellRing;
+    ctx.beginPath(); ctx.arc(w.x,w.y,w.r,0,6.2832); ctx.stroke();
+    ctx.font = "13px Arial"; ctx.fillStyle = PAL.muted;
+    ctx.fillText(VF.wells ? (w.health+" / "+w.output) : w.health, w.x+14, w.y+4);
+  }
+}
+
+function drawTurrets(){
+  if (VF.rangeRing && (tPlace || shiftDown)){
+    for (const t of turrets){
+      if (t.status !== 1 || !isFinite(t.range)) continue;  // unlimited range has no ring
+      const c = TK[t.kind] ? TK[t.kind].color : PAL.well;
+      ctx.strokeStyle = hexA(c,.22);
+      ctx.beginPath(); ctx.arc(t.x,t.y,t.range,0,6.2832); ctx.stroke();
+    }
+  }
+  // wrecked emplacements: a faint outline where the gun used to be
+  for (const w of wrecks){
+    ctx.strokeStyle = hexA(PAL.muted,.45); ctx.lineWidth = 1;
+    ctx.strokeRect(w.x-7.5, w.y-7.5, 15, 15);
+    ctx.beginPath();
+    ctx.moveTo(w.x-4,w.y-4); ctx.lineTo(w.x+4,w.y+4);
+    ctx.moveTo(w.x+4,w.y-4); ctx.lineTo(w.x-4,w.y+4);
+    ctx.stroke();
+  }
+  // laser search lines sit under the towers so they never obscure a glyph
+  for (const t of turrets){
+    if (t.status !== 1 || t.kind !== "laser" || !t.aim) continue;
+    const ready = t.reloadCounter >= t.reloadTime;
+    ctx.strokeStyle = hexA(TK.laser.color, ready ? 0.55 : 0.30);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(t.x, t.y);
+    ctx.lineTo(t.x + t.aim.ux*t.aim.reach, t.y + t.aim.uy*t.aim.reach);
+    ctx.stroke();
+  }
+  for (const t of turrets){
+    if (t.status !== 1) continue;
+    const K = TK[t.kind] || TK.gun;
+    if (VF.rails && t.AX > 0){
+      ctx.strokeStyle=PAL.well; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.moveTo(t.AX,t.AY); ctx.lineTo(t.BX,t.BY); ctx.stroke();
+      ctx.lineWidth=1;
+    }
+    ctx.fillStyle = K.color;
+    ctx.fillRect(t.x-7.5, t.y-7.5, 15, 15);
+    drawKindGlyph(t.kind, t.x, t.y);
+    // damage bar, only once it has actually taken a hit
+    if (t.health < t.maxHealth){
+      const f = Math.max(0, t.health/t.maxHealth);
+      ctx.fillStyle = hexA(PAL.ink,.16);
+      ctx.fillRect(t.x-8, t.y-12, 16, 2.5);
+      ctx.fillStyle = f > 0.35 ? PAL.ok : PAL.bad;
+      ctx.fillRect(t.x-8, t.y-12, 16*f, 2.5);
+    }
+    // Slow towers show their wind-up. Once loaded it settles to a plain faint
+    // ring — a tower that is merely holding for a shot doesn't animate at all.
+    if (t.reloadTime > 20){
+      const loaded = t.reloadCounter >= t.reloadTime;
+      ctx.lineWidth = 2;
+      if (loaded){
+        ctx.strokeStyle = hexA(K.color,.30);
+        ctx.beginPath(); ctx.arc(t.x, t.y, 12, 0, 6.2832); ctx.stroke();
+      } else {
+        ctx.strokeStyle = hexA(K.color,.65);
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, 12, -1.5708, -1.5708 + (t.reloadCounter/t.reloadTime)*6.2832);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1;
+    }
+  }
+}
+
+function drawKindGlyph(kind,x,y){
+  ctx.strokeStyle = PAL.paper; ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  if (kind === "laser"){ ctx.moveTo(x-4.5,y); ctx.lineTo(x+4.5,y); }
+  else if (kind === "mortar"){ ctx.arc(x,y,3.2,0,6.2832); }
+  else if (kind === "air"){ ctx.moveTo(x-4,y-4); ctx.lineTo(x+4,y+4);
+                            ctx.moveTo(x+4,y-4); ctx.lineTo(x-4,y+4); }
+  ctx.stroke(); ctx.lineWidth = 1;
+}
+
+function hexA(hex,a){
+  const n = parseInt(hex.slice(1),16);
+  return "rgba("+((n>>16)&255)+","+((n>>8)&255)+","+(n&255)+","+a+")";
+}
+
+function drawOrdnance(){
+  // laser beams
+  for (const bm of beams){
+    const f = 1 - bm.age/bm.life;
+    ctx.strokeStyle = hexA(TK.laser.color, 0.85*f);
+    ctx.lineWidth = bm.w*(0.5+f);
+    ctx.beginPath(); ctx.moveTo(bm.x1,bm.y1); ctx.lineTo(bm.x2,bm.y2); ctx.stroke();
+    ctx.strokeStyle = hexA(PAL.beamCore, 0.9*f);
+    ctx.lineWidth = Math.max(1, bm.w*0.35*f);
+    ctx.beginPath(); ctx.moveTo(bm.x1,bm.y1); ctx.lineTo(bm.x2,bm.y2); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+  // shells in flight + the air-strike target ring
+  for (const s of shells){
+    const f = s.t/s.ttl;
+    if (s.mark){
+      ctx.strokeStyle = hexA(TK.air.color, 0.35+0.5*f);
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,6.2832); ctx.stroke();
+      ctx.beginPath(); ctx.arc(s.x,s.y,s.r*(1-f),0,6.2832); ctx.stroke();   // closing ring
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(s.x-8,s.y); ctx.lineTo(s.x+8,s.y);
+      ctx.moveTo(s.x,s.y-8); ctx.lineTo(s.x,s.y+8);
+      ctx.strokeStyle = hexA(TK.air.color,.9); ctx.stroke();
+    } else {
+      const x = s.x0 + (s.x-s.x0)*f, y = s.y0 + (s.y-s.y0)*f;
+      const hop = Math.sin(f*Math.PI) * dist(s.x0,s.y0,s.x,s.y) * TK.mortar.arc.v;
+      ctx.strokeStyle = hexA(TK.mortar.color,.35);
+      ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,6.2832); ctx.stroke();
+      ctx.fillStyle = "rgba(43,39,35,.13)";                     // ground shadow
+      ctx.beginPath(); ctx.arc(x, y, 2.5, 0, 6.2832); ctx.fill();
+      ctx.fillStyle = TK.mortar.color;                           // the shell, way up high
+      ctx.beginPath(); ctx.arc(x, y-hop, 3.5, 0, 6.2832); ctx.fill();
+    }
+  }
+  // detonations
+  for (const bl of blasts){
+    const f = bl.age/bl.life;
+    ctx.fillStyle = "rgba("+PAL.blastFill+","+(0.5*(1-f)).toFixed(3)+")";
+    ctx.beginPath(); ctx.arc(bl.x,bl.y,bl.r*(0.35+0.65*f),0,6.2832); ctx.fill();
+    ctx.strokeStyle = "rgba("+PAL.blastEdge+","+(0.9*(1-f)).toFixed(3)+")";
+    ctx.lineWidth = 3*(1-f)+1;
+    ctx.beginPath(); ctx.arc(bl.x,bl.y,bl.r*(0.35+0.65*f),0,6.2832); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+}
+
+function drawCorpses(){
+  ctx.fillStyle = PAL.corpse;
+  const R = VC.bugRadius*0.7;
+  for (let i=0;i<bugs.length;i++){
+    const b=bugs[i];
+    if (b.status===1) continue;
+    ctx.beginPath(); ctx.arc(b.x,b.y,R,0,6.2832); ctx.fill();
+  }
+}
+
+function drawBugs(){
+  const R = VC.bugRadius;
+  ctx.fillStyle = PAL.bug;
+  for (let i=0;i<bugs.length;i++){
+    const b=bugs[i];
+    if (b.status!==1) continue;
+    if (M.id === "panic" && b.morale !== undefined){
+      // brave bugs stay the swarm colour, panicking ones blanch toward pale gold
+      const p = 1 - Math.max(0, Math.min(1, b.morale));
+      ctx.fillStyle = "rgb("+Math.round(181+51*p)+","+Math.round(68+129*p)+","+Math.round(28+43*p)+")";
+    }
+    ctx.beginPath(); ctx.arc(b.x,b.y,R,0,6.2832); ctx.fill();
+  }
+  if (showVec){
+    ctx.strokeStyle = hexA(PAL.ink,.45);
+    ctx.beginPath();
+    for (let i=0;i<bugs.length;i++){
+      const b=bugs[i];
+      if (b.status!==1) continue;
+      ctx.moveTo(b.x,b.y); ctx.lineTo(b.x+b.dx*4, b.y+b.dy*4);
+    }
+    ctx.stroke();
+  }
+}
+
+function drawBullets(){
+  ctx.fillStyle = PAL.bullet;
+  for (const u of bullets){
+    if (u.status!==1) continue;
+    ctx.beginPath(); ctx.arc(u.x,u.y,1.5,0,6.2832); ctx.fill();
+  }
+}
+
+function drawBooms(){
+  ctx.fillStyle = PAL.boom;
+  for (const bm of booms){ ctx.beginPath(); ctx.arc(bm[0],bm[1],12,0,6.2832); ctx.fill(); }
+  booms.length = 0;
+}
+
+function costEstimate(){
+  let c = 0;
+  if (tPlace) c = kCost(tKind);
+  if (wPlace) c = VC.wellCost;
+  if (VF.rails && tKind === "gun" && dragging && dragFrom)
+    c += dist(dragFrom[0],dragFrom[1],mouse[0],mouse[1])*VC.railCost;
+  if (VF.pipes){ const n = nearestBuilding(mouse[0],mouse[1]); if (n) c += n[2]*VC.railCost; }
+  return c;
+}
+
+function placeOK(){
+  if (observe) return true;
+  if (!VF.economy) return tPlace ? liveTurrets() < VC.maxTurrets : false;
+  if (money < costEstimate()) return false;
+  if (VF.elbow && (wells.length||turrets.length)){
+    const n = nearestBuilding(mouse[0],mouse[1]);
+    if (n && n[2] < VF.elbow) return false;
+  }
+  return true;
+}
+
+function drawPlacement(){
+  if (!tPlace && !wPlace) return;
+  const ok = placeOK();
+  const col = ok ? PAL.ok : PAL.bad;
+  ctx.strokeStyle = col; ctx.fillStyle = col;
+
+  if (VF.pipes){
+    const n = nearestBuilding(mouse[0],mouse[1]);
+    if (n){ ctx.beginPath(); ctx.moveTo(mouse[0],mouse[1]); ctx.lineTo(n[0],n[1]); ctx.stroke(); }
+  }
+  if (tPlace){
+    if (VF.rails && tKind === "gun" && dragging && dragFrom){
+      ctx.lineWidth=3;
+      ctx.beginPath(); ctx.moveTo(dragFrom[0],dragFrom[1]); ctx.lineTo(mouse[0],mouse[1]); ctx.stroke();
+      ctx.lineWidth=1;
+    }
+    if (isFinite(kRange(tKind))){
+      ctx.beginPath(); ctx.arc(mouse[0],mouse[1],kRange(tKind),0,6.2832); ctx.stroke();
+    }
+    ctx.fillRect(mouse[0]-7.5, mouse[1]-7.5, 15, 15);
+    // show the splash the ordnance towers actually cover
+    if (tKind === "mortar" || tKind === "air"){
+      ctx.setLineDash([4,4]);
+      ctx.beginPath(); ctx.arc(mouse[0],mouse[1],TK[tKind].blast.v,0,6.2832); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.font = "12px Arial";
+    ctx.fillText(TK[tKind].label, mouse[0]+18, mouse[1]-8);
+  } else {
+    ctx.fillRect(mouse[0]-10, mouse[1]-10, 20, 20);
+    ctx.beginPath(); ctx.arc(mouse[0],mouse[1],30,0,6.2832); ctx.stroke();
+  }
+  if (VF.economy){
+    ctx.font = "13px Arial";
+    ctx.fillText("₳"+Math.ceil(costEstimate()), mouse[0]+18, mouse[1]+5);
+  }
+}
+
+function drawHUD(){
+  ctx.font = "14px Arial";
+  ctx.fillStyle = PAL.ink;
+  let y = 20;
+  const line = s => { ctx.fillText(s, 10, y); y += 19; };
+  line("v"+V.id+"   •   " + M.label);
+  if (VF.winAt) line("Score: "+score+" / "+VF.winAt);
+  else line("Kills: "+score);
+  if (VF.economy) line("Money: ₳"+Math.round(money));
+  else line("Turrets: "+liveTurrets()+" / "+VC.maxTurrets);
+  const alive = turrets.filter(t=>t.status===1);
+  if (alive.length){
+    const n = {};
+    for (const t of alive) n[t.kind] = (n[t.kind]||0)+1;
+    let s = KIND_ORDER.filter(k=>n[k]).map(k=>n[k]+" "+TK[k].label.toLowerCase()).join(", ");
+    if (wrecks.length) s += "   ("+wrecks.length+" lost)";
+    line(s);
+    if (PULL.perKill.v > 0){
+      let top = alive[0];
+      for (const t of alive) if (t.kills > top.kills) top = t;
+      if (top.kills > 0)
+        line("Best tower: "+top.kills+" kills = "+(top.kills*PULL.perKill.v).toFixed(2)+" wells of pull");
+    }
+  } else if (wrecks.length) line(wrecks.length+" emplacements lost");
+  line("Bugs: "+liveBugs+" live, "+(bugs.length-liveBugs)+" dead");
+  const f = Math.round(10000/Math.max(1,(fps[9]-fps[0])));
+  line(isFinite(f) ? f+" fps" : "");
+  if (observe) { ctx.fillStyle=PAL.accent; line("OBSERVE — nothing can lose"); }
+  if (paused)  { ctx.fillStyle=PAL.bad; ctx.font="bold 15px Arial"; line("PAUSED"); }
+
+  ctx.font = "12px Arial"; ctx.fillStyle=PAL.muted;
+  const rails = (VF.rails && tKind === "gun") ? "drag to lay a rail   " : "";
+  const help = "1 gun  2 laser  3 mortar  4 air strike   " + rails +
+               (VF.wells ? "W well   " : "") + "Space pause   R restart   Shift ranges";
+  ctx.fillText(help, 10, canvas.height-10);
+}
+
+/* =========================================================================
+   INPUT
+   ====================================================================== */
+function toCanvas(e){
+  const r = canvas.getBoundingClientRect();
+  return [e.clientX-r.left, e.clientY-r.top];
+}
+canvas.addEventListener("mousedown", e=>{
+  down = true; dragFrom = toCanvas(e); dragging = false;
+});
+canvas.addEventListener("mousemove", e=>{
+  mouse = toCanvas(e);
+  if (down && dragFrom && VF.rails && dist(dragFrom[0],dragFrom[1],mouse[0],mouse[1]) >= 10) dragging = true;
+});
+canvas.addEventListener("mouseup", e=>{
+  mouse = toCanvas(e);
+  if (!down) return;
+  down = false;
+  if (!placeOK()){ dragging=false; dragFrom=null; return; }
+  const cost = costEstimate();
+  if (tPlace){
+    if (VF.rails && tKind === "gun" && dragging && dragFrom)
+      makeTurret(mouse[0],mouse[1],dragFrom[0],dragFrom[1],mouse[0],mouse[1],tKind);
+    else makeTurret(mouse[0],mouse[1],0,0,0,0,tKind);
+    if (VF.economy && !observe) money -= cost;
+  } else if (wPlace){
+    makeWell(mouse[0],mouse[1]);
+    if (VF.economy && !observe) money -= cost;
+  }
+  dragging = false; dragFrom = null;
+});
+document.addEventListener("keydown", e=>{ if (e.keyCode===16) shiftDown = true; });
+document.addEventListener("keyup", e=>{
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  switch(e.keyCode){
+    case 16: shiftDown = false; break;
+    case 84: tPlace=!tPlace; wPlace=false; syncButtons(); break;
+    case 87: if (VF.wells){ wPlace=!wPlace; tPlace=false; } syncButtons(); break;
+    case 32: paused=!paused; syncButtons(); break;
+    case 82: reset(); break;
+    case 49: case 50: case 51: case 52:
+      pickKind(KIND_ORDER[e.keyCode-49]); break;
+  }
+});
+
+/* =========================================================================
+   UI
+   ====================================================================== */
+const $ = id => document.getElementById(id);
+
+function buildSelects(){
+  $("verSel").innerHTML = VERSIONS.map((v,i)=>`<option value="${i}">${v.label}</option>`).join("");
+  const arch = MOVES.filter(m=>m.era==="archive"), nw = MOVES.filter(m=>m.era==="new");
+  $("moveSel").innerHTML =
+    `<optgroup label="From the archive">` + arch.map(m=>`<option value="${m.id}">${m.label}</option>`).join("") + `</optgroup>` +
+    `<optgroup label="New mutations">`   + nw.map(m=>`<option value="${m.id}">${m.label}</option>`).join("")   + `</optgroup>`;
+}
+
+function setVersion(i, keepMove){
+  V = VERSIONS[i]; VC = V.cfg; VF = V.feat;
+  if (!keepMove){ M = MOVES.find(m=>m.id===V.move); $("moveSel").value = M.id; }
+  $("verSel").value = i;
+  retuneKinds();
+  reset(); renderNotes(); renderParams(); syncButtons();
+}
+
+function setMove(id){
+  M = MOVES.find(m=>m.id===id) || MOVES[0];
+  $("moveSel").value = M.id;
+  if (M.init) M.init();
+  for (const b of bugs) if (M.init) M.init(b);
+  // re-stagger so cadence changes take effect immediately
+  const every = planEvery();
+  for (const b of bugs) b.pStep = (Math.random()*every)|0;
+  renderNotes(); renderParams();
+}
+
+function renderNotes(){
+  const native = (M.id === V.move);
+  $("moveTag").textContent = native ? "native to "+V.id : "cross-wired";
+  $("moveTag").className = "tag" + (M.era==="new" ? " new" : "");
+  const K = TK[tKind];
+  $("notes").innerHTML =
+    `<h3>${V.label}</h3><p>${V.note}</p>` +
+    `<h3 class="m">${M.label}${M.era==="new" ? " &nbsp;<span class='tag new'>new</span>" : ""}</h3>` +
+    `<p>${M.desc}</p>` +
+    (tPlace ? `<h3 class="m">${K.label}${tKind!=="gun" ? " &nbsp;<span class='tag new'>new</span>" : ""}` +
+              (VF.economy ? ` &nbsp;<span class="tag">₳${Math.round(kCost(tKind))}</span>` : "") +
+              `</h3><p>${K.blurb}</p>` : "");
+}
+
+/* ---- tuning panel -------------------------------------------------------
+   Every row is {label, min, max, step, get, set} plus an optional `after`
+   hook, so movement params, weapon params and raw version constants can all
+   be driven by one renderer. Groups collapse; open/shut state persists.
+   ---------------------------------------------------------------------- */
+const shutGroups = new Set(["bugs","world","econ"]);
+
+const rowP  = (p, after) => ({ label:p.label, min:p.min, max:p.max, step:p.step,
+                               get:()=>p.v, set:v=>{p.v=v;}, after });
+const rowVC = (key,label,min,max,step,fmt) => ({ label, min, max, step, fmt,
+                               get:()=>VC[key], set:v=>{VC[key]=v;} });
+
+/* range / cooldown / cost changes must reach towers already on the board */
+function retuneLive(kind){
+  for (const t of turrets) if (t.kind === kind && t.status === 1){
+    t.range = kRange(kind);
+    t.reloadTime = kReload(kind);
+    t.reloadCounter = Math.min(t.reloadCounter, t.reloadTime);
+    const frac = t.health/t.maxHealth;          // keep the damage bar meaningful
+    t.maxHealth = kHealth(kind);
+    t.health = Math.max(1, Math.round(t.maxHealth*frac));
+  }
+}
+
+function weaponRows(k){
+  const K = TK[k], after = ()=>retuneLive(k);
+  const rows = [];
+  rows.push(rowP(K.cost));
+  if (K.range) rows.push(rowP(K.range, after));
+  rows.push(rowP(K.reload, after));
+  rows.push(rowP(K.health, after));
+  for (const key of ["bulletSpeed","fireLoops","beamW","dwell","scan","blast","shellSpeed","arc","delay"])
+    if (K[key]) rows.push(rowP(K[key]));
+  return rows;
+}
+
+function paramGroups(){
+  const g = [
+    { id:"move", title:"Movement — "+M.label,
+      rows: Object.keys(M.params||{}).map(k=>rowP(M.params[k],
+              k==="step" ? ()=>{ const e=planEvery(); for(const b of bugs) b.pStep=(Math.random()*e)|0; } : null)) },
+    { id:"pull", title:"Turret attraction",
+      note:PULL.perKill.v > 0
+            ? Math.round(1/PULL.perKill.v)+" kills pulls as hard as one well"
+            : "off — turrets do not attract",
+      rows:[ rowP(PULL.perKill) ] },
+    { id:"bugs", title:"Bugs", rows:[
+      rowVC("bugSpeed","bug speed",0.5,12,0.1),
+      rowVC("bugRadius","bug size",2,20,0.5),
+      rowVC("initGen","spawn every",1,60,1),
+      rowVC("minGen","spawn floor",1,60,1),
+      rowVC("stepGen","ramp frames",50,20000,50),
+      rowVC("corpseLimit","corpse limit",-1,4000,50, v=>v<0?"∞":v),
+    ]},
+  ];
+  for (const k of KIND_ORDER)
+    g.push({ id:"w_"+k, title:"Weapon — "+TK[k].label, rows: weaponRows(k),
+             note: TK[k].infinite ? "unlimited range" : null });
+  g.push({ id:"econ", title:"Economy", rows:[
+      rowVC("turretCost","turret base",0,5000,10),
+      rowVC("wellCost","well cost",0,8000,10),
+      rowVC("oilPrice","oil price",0,0.001,0.00001),
+      rowVC("targetHealth","well health",1,5000,10),
+  ]});
+  g.push({ id:"world", title:"World", rows:[
+      rowVC("turretRange","turret range base",20,1200,10),
+      rowVC("reload","reload base",1,200,1),
+      rowVC("bulletSpeed","bullet speed base",2,60,0.5),
+      rowVC("fireLoops","lead solve base",0,12,1),
+  ]});
+  return g;
+}
+
+function renderParams(){
+  const groups = paramGroups();
+  let html = "";
+  groups.forEach((grp,gi)=>{
+    const shut = shutGroups.has(grp.id);
+    html += `<div class="grp${shut?" shut":""}" data-g="${grp.id}">`+
+            `<h3>${grp.title}<span class="caret">${shut?"▸":"▾"}</span></h3><div class="body">`;
+    if (grp.note) html += `<div class="note" data-note="${grp.id}">${grp.note}</div>`;
+    if (!grp.rows.length) html += `<div class="note">No tunables.</div>`;
+    grp.rows.forEach((r,ri)=>{
+      const v = r.get();
+      html += `<div class="row"><span>${r.label}</span>`+
+              `<input type="range" data-g="${gi}" data-r="${ri}" `+
+              `min="${r.min}" max="${r.max}" step="${r.step}" value="${v}">`+
+              `<b>${r.fmt?r.fmt(v):v}</b></div>`;
+    });
+    html += `</div></div>`;
+  });
+  $("params").innerHTML = html;
+
+  $("params").querySelectorAll("h3").forEach(h=>{
+    h.addEventListener("click", ()=>{
+      const box = h.parentElement, id = box.dataset.g;
+      if (shutGroups.has(id)) shutGroups.delete(id); else shutGroups.add(id);
+      box.classList.toggle("shut");
+      h.querySelector(".caret").textContent = shutGroups.has(id) ? "▸" : "▾";
+    });
+  });
+  $("params").querySelectorAll("input[type=range]").forEach(el=>{
+    el.addEventListener("input", ()=>{
+      const r = groups[+el.dataset.g].rows[+el.dataset.r];
+      const v = parseFloat(el.value);
+      r.set(v);
+      el.nextElementSibling.textContent = r.fmt ? r.fmt(v) : v;
+      if (r.after) r.after();
+      const n = $("params").querySelector('[data-note="pull"]');
+      if (n) n.textContent = PULL.perKill.v > 0
+        ? Math.round(1/PULL.perKill.v)+" kills pulls as hard as one well"
+        : "off — turrets do not attract";
+    });
+  });
+}
+
+function pickKind(k){
+  if (!k || !TK[k]) return;
+  tKind = k; tPlace = true; wPlace = false;
+  syncButtons(); renderNotes(); renderParams();
+}
+
+function syncButtons(){
+  document.querySelectorAll("#bar button[data-kind]").forEach(el=>{
+    el.classList.toggle("on", tPlace && el.dataset.kind === tKind);
+  });
+  $("btnWell").classList.toggle("on", wPlace);
+  $("btnWell").classList.toggle("hide", !VF.wells);
+  $("btnPause").classList.toggle("on", paused);
+}
+
+$("verSel").addEventListener("change", e=>setVersion(parseInt(e.target.value,10), false));
+$("moveSel").addEventListener("change", e=>setMove(e.target.value));
+document.querySelectorAll("#bar button[data-kind]").forEach(el=>{
+  el.addEventListener("click", ()=>{
+    if (tPlace && tKind === el.dataset.kind){ tPlace = false; syncButtons(); renderNotes(); }
+    else pickKind(el.dataset.kind);
+  });
+});
+$("btnWell").addEventListener("click",  ()=>{ wPlace=!wPlace; tPlace=false; syncButtons(); });
+$("btnPause").addEventListener("click", ()=>{ paused=!paused; syncButtons(); });
+$("btnReset").addEventListener("click", ()=>reset());
+$("cbTrails").addEventListener("change", e=>{
+  showTrails = e.target.checked;
+  tctx.clearRect(0,0,trailC.width,trailC.height);
+});
+$("cbObserve").addEventListener("change", e=>{ observe = e.target.checked; if(observe) money = 1e9; });
+$("cbVec").addEventListener("change", e=>{ showVec = e.target.checked; });
+$("cbFence").addEventListener("change", e=>{ fence = e.target.checked; });
+$("spdSel").addEventListener("change", e=>{ simSpeed = parseFloat(e.target.value); });
+$("spawnSel").addEventListener("change", e=>{ spawnMode = e.target.value; });
+$("btnNotes").addEventListener("click", ()=>$("notes").classList.toggle("hide"));
+$("btnParams").addEventListener("click", ()=>$("params").classList.toggle("hide"));
+window.addEventListener("resize", ()=>{ resize(); });
+
+/* =========================================================================
+   BOOT
+   ====================================================================== */
+let subFrame = 0;
+function loop(){
+  requestAnimationFrame(loop);
+  if (!paused){
+    if (simSpeed >= 1){ for (let s=0;s<simSpeed;s++) tick(); }
+    else { subFrame += simSpeed; if (subFrame >= 1){ subFrame -= 1; tick(); } }
+  }
+  render();
+}
+
+buildSelects();
+resize();
+setVersion(VERSIONS.length-1, false);      // boot on 0.1.9
+loop();
+</script>
+
+</body>
+</html>

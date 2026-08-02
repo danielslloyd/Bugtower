@@ -1,0 +1,1487 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Math Defense — Starter</title>
+<style>
+  :root { --sidebar: 320px; --grid-size: 20px; background:#111; color:#eee; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; }
+  body { margin:0; display:flex; height:100vh; background:#0b0b0f; color:var(--text,#eee); }
+  #sidebar { width:var(--sidebar); padding:12px; box-sizing:border-box; background:#0f1116; border-right:1px solid #222; overflow:auto; }
+  #game { flex:1; position:relative; }
+  canvas { display:block; width:100%; height:100%; }
+  h1 { margin:4px 0 8px; font-size:18px; }
+  label { display:block; margin-top:8px; font-size:12px; color:#cdd; }
+  input[type="number"], input[type="text"], select { width:100%; box-sizing:border-box; padding:6px; margin-top:4px; background:#16171b; border:1px solid #2a2a33; color:#eee; }
+  .button { display:inline-block; margin-top:8px; padding:8px 10px; background:#1e8cff; color:white; border-radius:6px; cursor:pointer; user-select:none; }
+  .tool { padding:8px; background:#121218; border:1px solid #24242a; margin:6px 0; cursor:pointer; }
+  .small { font-size:12px; padding:6px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .muted { color:#9aa0a6; font-size:12px; }
+  pre { background:#09090b; padding:8px; overflow:auto; font-size:12px; color:#cfc; }
+</style>
+</head>
+<body>
+  <div id="sidebar">
+    <h1>Math Defense — Editor</h1>
+    <div class="muted">Base: 2×2 box centered at origin (0,0). Grid cell = 1 unit.</div>
+
+    <div style="margin-top:12px;">
+      <div class="tool" id="tool-place-tower">Place: Fire Control Tower (1×1)</div>
+      <div class="tool" id="tool-place-depot">Place: Depot / Silo (2×2)</div>
+      <div class="tool" id="tool-place-mortar">Place: Mortar Pit (1×1)</div>
+      <div class="tool" id="tool-remove">Remove Structure</div>
+    </div>
+
+    <hr/>
+    <h2 style="font-size:14px;margin-top:8px;">Selected Structure</h2>
+    <div class="muted">Click a structure to edit its parameters</div>
+
+    <div id="path-params" style="margin-top:8px;">
+      <!-- Dynamic parameter inputs will be injected here -->
+    </div>
+
+    <hr/>
+    <div>
+      <h3 style="font-size:13px;margin:6px 0;">Game Info</h3>
+      <div class="muted">Resources: <span id="resource-count">0</span></div>
+      <div class="muted">Base Health: <span id="base-health">100</span></div>
+      <div class="muted">Bugs alive: <span id="bug-count">0</span></div>
+    </div>
+
+    <hr/>
+    <h3 style="font-size:13px;margin:6px 0;">Developer Notes</h3>
+    <div class="muted">Equation validation samples the parametric function over t-range to ensure numeric finite points, no NaN/Inf, and path intersects the map bounds.</div>
+    <pre id="log" style="height:200px">Logs...</pre>
+  </div>
+
+  <div id="game">
+    <canvas id="canvas"></canvas>
+  </div>
+
+<script>
+/*
+Math Defense - Starter JS
+Single-file game engine prototype. Intentionally modular to be extended.
+Coordinate conventions:
+ - World uses Cartesian coordinates with origin (0,0) centered at canvas center.
+ - 1 world unit == grid cell. Grid cell size on screen = gridSizePx.
+ - Entities hold x,y in world units.
+*/
+
+// ---------- Configuration ----------
+const CONFIG = {
+  gridSizePx: 24,             // pixels per 1 world unit
+  worldWidth: 60,             // grid units horizontally (for bounds)
+  worldHeight: 40,            // grid units vertically
+  tickMs: 1000 / 60,
+  baseSize: 2,                // base is 2x2 units centered at origin
+  baseHealth: 100,
+  bugSpawnInterval: 1600,     // ms
+  maxSamplePoints: 200,
+  originAttractionWeight: 2.5, // must be > sum repulsions to ensure attraction dominates
+  repulsionDecay: 8.0,         // higher -> more localized death spot repulsion
+  minPullPushRatio: 1.03,      // ensures pull always dominates push
+  pullLinearMod: 0.001,        // linear component of pull force
+  pathCalcStep: 5,             // bugs recalculate path every N frames
+  pullOverrideRange: 200,      // range within which pull force is boosted
+  harvesterSpeed: 0.8,         // units/sec (nerfed by 0.2x from 4.0)
+  bugSpeedMin: 0.6,
+  bugSpeedMax: 1.6,
+  planeSpeed: 20.0,            // param t units per second for path parameterization
+  bombRadius: 1.2,
+  mortarRadius: 2.2,
+  mortarDamage: 25,
+  bombDamage: 40
+};
+
+// ---------- Canvas and coordinate transforms ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let DPR = window.devicePixelRatio || 1;
+function resizeCanvas() {
+  canvas.width = Math.floor(canvas.clientWidth * DPR);
+  canvas.height = Math.floor(canvas.clientHeight * DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resizeCanvas);
+
+// Convert world <-> screen
+function worldToScreen(x, y) {
+  const centerX = canvas.clientWidth / 2;
+  const centerY = canvas.clientHeight / 2;
+  return {
+    x: centerX + x * CONFIG.gridSizePx,
+    y: centerY - y * CONFIG.gridSizePx
+  };
+}
+function screenToWorld(px, py) {
+  const centerX = canvas.clientWidth / 2;
+  const centerY = canvas.clientHeight / 2;
+  return {
+    x: (px - centerX) / CONFIG.gridSizePx,
+    y: (centerY - py) / CONFIG.gridSizePx
+  };
+}
+
+// ---------- Utility ----------
+function log(msg) {
+  const pre = document.getElementById('log');
+  const ts = new Date().toLocaleTimeString();
+  pre.textContent = `${ts} - ${msg}\n` + pre.textContent;
+}
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function vecLen(x,y) { return Math.hypot(x,y); }
+function normalize(x,y) { const L = vecLen(x,y) || 1; return {x: x/L, y: y/L}; }
+
+// ---------- World state ----------
+const World = {
+  structures: [],    // placed towers, depots, mortar pits
+  bugs: [],
+  deathSpots: [],    // locations where bugs died {x,y,amount}
+  resources: [],     // resource nodes {x,y,amount}
+  harvesters: [],    // harvesters with state
+  planes: [],        // active planes (airstrike)
+  bombs: [],         // active bombs (from planes)
+  xpPopups: [],      // XP popups {x,y,text,life,maxLife}
+  ticks: 0,
+  resourceCount: 0,
+  baseHealth: CONFIG.baseHealth
+};
+
+// ---------- Grid and placement helpers ----------
+function snapToGrid(x,y,w=1,h=1) {
+  // place grid aligned - buildings fill grid boxes
+  // For 1x1 buildings: center at (floor + 0.5, floor + 0.5) to fill one box
+  // For 2x2 buildings: center at (floor + 1, floor + 1) to fill four boxes
+  if (w === 1 && h === 1) {
+    return { x: Math.floor(x) + 0.5, y: Math.floor(y) + 0.5 };
+  } else if (w === 2 && h === 2) {
+    return { x: Math.floor(x) + 1, y: Math.floor(y) + 1 };
+  }
+  return { x: Math.round(x), y: Math.round(y) };
+}
+function canPlaceAt(x,y,w=1,h=1) {
+  // Simple occupancy check: ensure not overlapping base (except allowed), not out of bounds, not inside existing structure
+  const left = x - w/2, right = x + w/2, bottom = y - h/2, top = y + h/2;
+  // bounds check relative to world dimensions
+  if (left < -CONFIG.worldWidth/2 || right > CONFIG.worldWidth/2 || bottom < -CONFIG.worldHeight/2 || top > CONFIG.worldHeight/2) return false;
+  // avoid overlapping base (base center at origin, size baseSize)
+  const baseHalf = CONFIG.baseSize/2;
+  if (!(right < -baseHalf || left > baseHalf || top < -baseHalf || bottom > baseHalf)) {
+    // overlapping base — allow structures only if not inside the base? We'll disallow for now.
+    return false;
+  }
+  // avoid overlapping with other structures (allow touching edges)
+  for (let s of World.structures) {
+    const sw = s.w, sh = s.h;
+    const sleft = s.x - sw/2, sright = s.x + sw/2, sbottom = s.y - sh/2, stop = s.y + sh/2;
+    // Use <= to allow touching edges but not overlapping
+    if (!(right <= sleft || left >= sright || top <= sbottom || bottom >= stop)) return false;
+  }
+  return true;
+}
+
+// ---------- Entities constructors ----------
+function createStructure(type, x, y, opts={}) {
+  // Determine max HP based on structure type
+  let maxHp = 100;
+  if (type === 'fire-control') maxHp = 100;
+  else if (type === 'depot') maxHp = 200;
+  else if (type === 'mortar') maxHp = 80;
+
+  const s = {
+    id: 's' + (Math.random()*1e6|0),
+    type, x, y,
+    w: opts.w||1,
+    h: opts.h||1,
+    meta: opts.meta||{},
+    hp: maxHp,
+    maxHp: maxHp,
+    xp: 0  // Experience points for kills
+  };
+  World.structures.push(s);
+  return s;
+}
+function spawnBug(x,y) {
+  const speed = Math.random()*(CONFIG.bugSpeedMax - CONFIG.bugSpeedMin) + CONFIG.bugSpeedMin;
+  const b = {
+    id: 'b' + (Math.random()*1e6|0),
+    x, y,
+    hp: 10,
+    speed,
+    alive: true,
+    rotation: 0,
+    dx: 0, dy: 0,           // velocity
+    pullX: 0, pullY: 0,     // pull force (attraction to origin)
+    pushX: 0, pushY: 0,     // push force (repulsion from death spots)
+    pathStep: World.ticks % CONFIG.pathCalcStep  // offset for path recalculation
+  };
+  World.bugs.push(b);
+  return b;
+}
+function spawnResource(x,y,amount=5) {
+  World.resources.push({ id: 'r' + (Math.random()*1e6|0), x,y, amount});
+}
+function spawnHarvester(x,y,homeSilo=null) {
+  const h = { id:'h' + (Math.random()*1e6|0), x,y, state:'idle', carry:0, targetResource:null, speed: CONFIG.harvesterSpeed, homeSilo };
+  World.harvesters.push(h);
+  return h;
+}
+function spawnPlane(pathFunc, t0=0, lifetime=10, towerRef=null) {
+  const p = { id:'p'+(Math.random()*1e6|0), pathFunc, t: t0, lifetime, towerRef, alive:true };
+  World.planes.push(p);
+  return p;
+}
+function spawnBomb(x,y,damage=CONFIG.bombDamage, radius=CONFIG.bombRadius, sourceStructure=null) {
+  World.bombs.push({ id:'bom'+(Math.random()*1e6|0), x,y, damage, radius, life: 0.6, maxLife: 0.6, sourceStructure }); // short explosion life
+}
+
+function spawnXPPopup(x, y, xp) {
+  World.xpPopups.push({ x, y, text: '+' + xp + 'XP', life: 1.5, maxLife: 1.5 });
+}
+
+// ---------- Path templates and parameter handling ----------
+/*
+We support parametric functions parameterized by t in [tmin,tmax], or effectively unbounded but sampled.
+Each path function is returned as an object:
+  { positionAt(t) => {x,y}, tmin, tmax }
+Validation: sample N points between tmin..tmax and ensure numeric/finite and not NaN.
+*/
+
+function makePathLinear(a,b,c,d,tmin=-5,tmax=5) {
+  return {
+    positionAt: (t) => ({ x: a*t + b, y: c*t + d }),
+    tmin, tmax
+  };
+}
+
+// Hyperbola: We'll implement a rectangular hyperbola parametric: x = a / t + h, y = b / t + k
+// to avoid singular point sample checks must avoid t=0; we provide domain avoiding zero.
+function makePathHyperbola(a,b,h,k,tmin=0.1,tmax=5) {
+  return {
+    positionAt: (t) => ({ x: a / t + h, y: b / t + k }),
+    tmin, tmax
+  };
+}
+
+// Ellipse parametric: x = h + a cos(t), y = k + b sin(t)
+function makePathEllipse(a,b,h,k,tmin=0,tmax=undefined) {
+  return {
+    positionAt: (t) => ({ x: h + a*Math.cos(t), y: k + b*Math.sin(t) }),
+    tmin: 0, tmax: 2*Math.PI
+  };
+}
+
+// Sinusoidal path — treat param as x = t, y = A sin(k t + phi) + c, but to keep param speed we let t map to x
+function makePathSinusoid(A,k,phi,c,tmin=-10,tmax=10) {
+  return {
+    positionAt: (t) => ({ x: t, y: A*Math.sin(k*t + phi) + c }),
+    tmin, tmax
+  };
+}
+
+// Simple linear path: y = ax + b (where x=t, y=at+b)
+function makePathSimple(a, b, tmin=-10, tmax=10) {
+  return {
+    positionAt: (t) => ({ x: t, y: a*t + b }),
+    tmin, tmax
+  };
+}
+
+// Validation routine: sample points and check finite/within bounds
+function validatePath(pathObj, sampleCount=60) {
+  const tmin = (pathObj.tmin !== undefined) ? pathObj.tmin : -10;
+  const tmax = (pathObj.tmax !== undefined) ? pathObj.tmax : tmin + 10;
+  for (let i=0;i<sampleCount;i++) {
+    const tt = tmin + (tmax - tmin) * (i / Math.max(1,sampleCount-1));
+    let p;
+    try { p = pathObj.positionAt(tt); }
+    catch(e) { return { ok:false, error: 'Exception during sampling: ' + e.toString() }; }
+    if (!p || !isFinite(p.x) || !isFinite(p.y) || isNaN(p.x) || isNaN(p.y)) {
+      return { ok:false, error: `Invalid point at t=${tt}: (${p && p.x}, ${p && p.y})` };
+    }
+    // optional: ensure not wildly out of map bounds
+    if (Math.abs(p.x) > CONFIG.worldWidth || Math.abs(p.y) > CONFIG.worldHeight) {
+      return { ok:false, error: `Sample at t=${tt} outside world bounds: (${p.x.toFixed(1)},${p.y.toFixed(1)})` };
+    }
+  }
+  return { ok:true };
+}
+
+// ---------- Bug AI: push/pull pathfinding adapted from example.html ----------
+function updateBug(b, dt) {
+  // Recalculate path only every pathCalcStep frames (performance optimization)
+  if (World.ticks % CONFIG.pathCalcStep === b.pathStep) {
+    // Calculate pull force (attraction to origin/base)
+    const distToOrigin = Math.hypot(b.x, b.y) + 1e-6;
+    b.pullX = (CONFIG.pullLinearMod * (-b.x) / distToOrigin) + (-b.x) / (distToOrigin * distToOrigin);
+    b.pullY = (CONFIG.pullLinearMod * (-b.y) / distToOrigin) + (-b.y) / (distToOrigin * distToOrigin);
+
+    // Scale pull by bug count (more bugs = stronger pull to keep them moving)
+    const bugCount = World.bugs.filter(bug => bug.alive).length;
+    const bugScaling = 1 + bugCount / 700;
+    b.pullX *= bugScaling;
+    b.pullY *= bugScaling;
+
+    // Calculate push force (repulsion from death spots)
+    b.pushX = 0;
+    b.pushY = 0;
+    for (let d of World.deathSpots) {
+      if ((d.amount || 0) <= 0) continue;
+      const dx = b.x - d.x;
+      const dy = b.y - d.y;
+      const dist2 = dx*dx + dy*dy + 1e-6;
+      const pushStrength = (d.amount || 1) / dist2;
+      b.pushX += pushStrength * dx;
+      b.pushY += pushStrength * dy;
+    }
+
+    // Balance pull/push forces - ensure pull always dominates
+    let pullMod = Math.max(1, CONFIG.pullOverrideRange / distToOrigin);
+    const magPush = Math.hypot(b.pushX, b.pushY);
+    const magPull = Math.hypot(b.pullX, b.pullY);
+
+    if (magPush > 0 && magPull / magPush <= CONFIG.minPullPushRatio) {
+      pullMod *= CONFIG.minPullPushRatio * magPush / magPull;
+    }
+
+    b.pullX *= pullMod;
+    b.pullY *= pullMod;
+
+    // Combine forces
+    b.dx = b.pullX + b.pushX;
+    b.dy = b.pullY + b.pushY;
+
+    // Normalize to constant speed
+    const mag = Math.hypot(b.dx, b.dy);
+    if (mag > 0) {
+      b.dx = (b.dx / mag) * b.speed;
+      b.dy = (b.dy / mag) * b.speed;
+    }
+  }
+
+  // Apply velocity
+  b.x += b.dx * dt;
+  b.y += b.dy * dt;
+  b.rotation = Math.atan2(b.dy, b.dx);
+
+  // Check arrival at base (base is 2x2 centered at origin)
+  const half = CONFIG.baseSize / 2;
+  if (b.x > -half && b.x < half && b.y > -half && b.y < half) {
+    b.alive = false;
+    World.baseHealth = Math.max(0, World.baseHealth - 6);
+    log('Bug hit base! Base health: ' + World.baseHealth);
+    World.deathSpots.push({ x: b.x, y: b.y, amount: 1.0 });
+  }
+}
+
+// ---------- Harvester AI ----------
+function updateHarvester(h, dt) {
+  // Very simple: if not carrying and resources exist, go to nearest resource; otherwise return to home silo
+  if (h.state === 'idle') {
+    // find nearest resource with amount>0
+    let best = null, bestDist = 1e9;
+    for (let r of World.resources) {
+      if (r.amount <= 0) continue;
+      const d = vecLen(r.x - h.x, r.y - h.y);
+      if (d < bestDist) { bestDist = d; best = r; }
+    }
+    if (best) { h.targetResource = best; h.state = 'toResource'; }
+    else { h.state = 'idle'; }
+  }
+  if (h.state === 'toResource' && h.targetResource) {
+    const r = h.targetResource;
+    const dx = r.x - h.x, dy = r.y - h.y;
+    const dist = vecLen(dx,dy);
+    if (dist < 0.4) {
+      // pick up
+      const take = Math.min(1, r.amount);
+      r.amount -= take; h.carry += take; h.state = 'toSilo'; log('Harvester picked up ' + take);
+    } else {
+      const dir = normalize(dx,dy);
+      h.x += dir.x * h.speed * dt;
+      h.y += dir.y * h.speed * dt;
+    }
+  } else if (h.state === 'toSilo') {
+    // Return to home silo (or origin if no home silo)
+    const targetX = h.homeSilo ? h.homeSilo.x : 0;
+    const targetY = h.homeSilo ? h.homeSilo.y : 0;
+    const dx = targetX - h.x, dy = targetY - h.y;
+    const dist = vecLen(dx,dy);
+    if (dist < 0.6) {
+      // deposit
+      World.resourceCount += h.carry;
+      document.getElementById('resource-count').textContent = World.resourceCount;
+      log('Harvester deposited ' + h.carry + ' (total ' + World.resourceCount + ')');
+      h.carry = 0; h.state = 'idle'; h.targetResource = null;
+    } else {
+      const dir = normalize(dx,dy);
+      h.x += dir.x * h.speed * dt;
+      h.y += dir.y * h.speed * dt;
+    }
+  }
+}
+
+// ---------- Plane behavior (airstrike) ----------
+function updatePlane(p, dt) {
+  // Initialize bomb counter and drop tracking
+  if (p._bombsDropped === undefined) p._bombsDropped = 0;
+  if (p._bombDropPositions === undefined) {
+    // Calculate 10 evenly spaced bomb drop positions within the box (tmin to tmax)
+    const tmin = p.pathFunc.tmin !== undefined ? p.pathFunc.tmin : -10;
+    const tmax = p.pathFunc.tmax !== undefined ? p.pathFunc.tmax : 10;
+    p._bombDropPositions = [];
+    for (let i = 0; i < 10; i++) {
+      const dropT = tmin + (tmax - tmin) * (i / 9); // 10 bombs evenly spaced from tmin to tmax
+      p._bombDropPositions.push(dropT);
+    }
+  }
+
+  // Calculate derivative of path to get direction
+  const currentPos = p.pathFunc.positionAt(p.t);
+  const epsilon = 0.01;
+  const nextPos = p.pathFunc.positionAt(p.t + epsilon);
+
+  // Calculate path tangent (direction of motion)
+  const dx = nextPos.x - currentPos.x;
+  const dy = nextPos.y - currentPos.y;
+  const pathLength = Math.hypot(dx, dy);
+
+  // Move at constant groundspeed (CONFIG.planeSpeed units per second)
+  // dt_param = groundspeed * dt / path_length
+  const dtParam = (CONFIG.planeSpeed * dt) / (pathLength / epsilon);
+  p.t += dtParam;
+
+  // Check if plane has passed any bomb drop position
+  if (p._bombsDropped < 10) {
+    const nextDropT = p._bombDropPositions[p._bombsDropped];
+    if (p.t >= nextDropT) {
+      const pos = p.pathFunc.positionAt(p.t);
+      // Find source structure for this plane
+      const sourceStructure = World.structures.find(s => s.id === p.towerRef);
+      spawnBomb(pos.x, pos.y, CONFIG.bombDamage, CONFIG.bombRadius, sourceStructure);
+      p._bombsDropped++;
+    }
+  }
+
+  p.lifetime -= dt;
+  if (p.lifetime <= 0) p.alive = false;
+}
+
+// ---------- Bombs lifecycle and damage ----------
+function updateBomb(bomb, dt) {
+  bomb.life -= dt;
+  if (bomb.life <= 0) {
+    // explosion resolves on creation — we still need to apply damage when created
+  }
+}
+
+// When a bomb is created, immediately damage bugs in radius (instant damage)
+function resolveBombDamage(bomb) {
+  const victims = [];
+  for (let bug of World.bugs) {
+    if (!bug.alive) continue;
+    const d = vecLen(bug.x - bomb.x, bug.y - bomb.y);
+    if (d <= bomb.radius) {
+      bug.hp -= bomb.damage;
+      if (bug.hp <= 0) {
+        bug.alive = false;
+        World.deathSpots.push({ x: bug.x, y: bug.y, amount: 1.0 });
+        victims.push(bug.id);
+      }
+    }
+  }
+  if (victims.length) {
+    log('Bomb killed ' + victims.length + ' bugs');
+    // Award XP to source structure
+    if (bomb.sourceStructure) {
+      const xpGained = victims.length * 10; // 10 XP per kill
+      bomb.sourceStructure.xp += xpGained;
+      spawnXPPopup(bomb.sourceStructure.x, bomb.sourceStructure.y, xpGained);
+    }
+  }
+}
+
+// ---------- Mortar firing ----------
+function fireMortarAt(x, y, sourceStructure=null) {
+  // immediate effect: damage all bugs within radius
+  let count=0;
+  for (let bug of World.bugs) {
+    if (!bug.alive) continue;
+    const d = vecLen(bug.x - x, bug.y - y);
+    if (d <= CONFIG.mortarRadius) {
+      bug.hp -= CONFIG.mortarDamage;
+      if (bug.hp <= 0) {
+        bug.alive=false;
+        World.deathSpots.push({ x: bug.x, y: bug.y, amount: 1.0 });
+        count++;
+      }
+    }
+  }
+  if (count > 0) {
+    log('Mortar hit: ' + count + ' killed');
+    // Award XP to source structure
+    if (sourceStructure) {
+      const xpGained = count * 10; // 10 XP per kill
+      sourceStructure.xp += xpGained;
+      spawnXPPopup(sourceStructure.x, sourceStructure.y, xpGained);
+    }
+  }
+}
+
+// ---------- Game loop ----------
+let lastTime = performance.now();
+let accumulator = 0;
+
+function gameTick(dt) {
+  World.ticks++;
+  // Spawn bugs periodically
+  if (!gameTick._spawnTimer) gameTick._spawnTimer = 0;
+  gameTick._spawnTimer += dt*1000;
+  if (gameTick._spawnTimer >= CONFIG.bugSpawnInterval) {
+    gameTick._spawnTimer = 0;
+    // spawn a small swarm from a random border location
+    const side = Math.random();
+    let x,y;
+    if (side < 0.25) { x = -CONFIG.worldWidth/2; y = (Math.random()-0.5)*CONFIG.worldHeight; }
+    else if (side < 0.5) { x = CONFIG.worldWidth/2; y = (Math.random()-0.5)*CONFIG.worldHeight; }
+    else if (side < 0.75) { y = -CONFIG.worldHeight/2; x = (Math.random()-0.5)*CONFIG.worldWidth; }
+    else { y = CONFIG.worldHeight/2; x = (Math.random()-0.5)*CONFIG.worldWidth; }
+    // spawn 3-6 bugs
+    const n = 3 + Math.floor(Math.random()*4);
+    for (let i=0;i<n;i++) spawnBug(x + Math.random()*1.6-0.8, y + Math.random()*1.6-0.8);
+  }
+
+  // Update bugs
+  for (let b of World.bugs) {
+    if (!b.alive) continue;
+    updateBug(b, dt);
+  }
+  // Remove dead bugs and add death spots
+  for (let i=World.bugs.length-1;i>=0;i--) {
+    if (!World.bugs[i].alive) {
+      World.bugs.splice(i,1);
+    }
+  }
+  // decaying death spots a bit
+  for (let ds of World.deathSpots) ds.amount = Math.max(0, ds.amount - dt*0.02);
+  // update harvesters
+  for (let h of World.harvesters) updateHarvester(h, dt);
+
+  // Auto-launch from fire control towers every 10 seconds
+  for (let s of World.structures) {
+    if (s.type === 'fire-control' && s.meta.path && s.meta.path.func) {
+      if (!s.meta.launchTimer) s.meta.launchTimer = 0;
+      s.meta.launchTimer += dt;
+      if (s.meta.launchTimer >= 10) {
+        s.meta.launchTimer = 0;
+        // Launch a plane from outside the viewing window
+        // Coordinates are relative to origin, not the tower
+        const pf = s.meta.path.func;
+
+        // Calculate start position outside the viewing window (left edge)
+        // Use worldWidth to ensure plane starts off-screen
+        const offScreenStart = -CONFIG.worldWidth/2 - 5; // 5 units outside left edge
+
+        spawnPlane(pf, offScreenStart, 12, s.id);
+        log('Plane incoming along path from fire control tower');
+      }
+    } else if (s.type === 'mortar' && s.meta) {
+      // Auto-fire mortars at their target coordinates
+      if (!s.meta.fireTimer) s.meta.fireTimer = 0;
+      s.meta.fireTimer += dt;
+      const interval = s.meta.fireInterval || 3.0;
+      if (s.meta.fireTimer >= interval) {
+        s.meta.fireTimer = 0;
+        const targetX = s.meta.targetX || 0;
+        const targetY = s.meta.targetY || 0;
+        fireMortarAt(targetX, targetY, s);
+      }
+    }
+  }
+  // planes
+  for (let p of World.planes) {
+    if (!p.alive) continue;
+    updatePlane(p, dt);
+    // resolve bomb if dropped
+    if (p._justDropped) { resolveBombDamage(p._justDropped); p._justDropped=null; }
+  }
+  // bombs: when created we immediately resolve damage, so we just decay for visuals; remove after life<=0
+  for (let i=World.bombs.length-1;i>=0;i--) {
+    const bb = World.bombs[i];
+    bb.life -= dt;
+    if (bb.life <= 0) World.bombs.splice(i,1);
+  }
+  // remove dead planes
+  for (let i=World.planes.length-1;i>=0;i--) if (!World.planes[i].alive) World.planes.splice(i,1);
+  // update XP popups
+  for (let i=World.xpPopups.length-1;i>=0;i--) {
+    const popup = World.xpPopups[i];
+    popup.life -= dt;
+    if (popup.life <= 0) World.xpPopups.splice(i,1);
+  }
+  // base health check
+  document.getElementById('base-health').textContent = Math.max(0, Math.round(World.baseHealth));
+  document.getElementById('bug-count').textContent = World.bugs.length;
+}
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+  accumulator += dt;
+  while (accumulator >= CONFIG.tickMs/1000) {
+    gameTick(CONFIG.tickMs/1000);
+    accumulator -= CONFIG.tickMs/1000;
+  }
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ---------- Rendering ----------
+function renderGrid() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  ctx.clearRect(0,0,w,h);
+  // background - very light gray
+  ctx.fillStyle = '#f5f5f5';
+  ctx.fillRect(0,0,w,h);
+  // draw grid - dark gray lines
+  ctx.strokeStyle = '#404040';
+  ctx.lineWidth = 1;
+  const centerX = w/2, centerY = h/2;
+  // vertical lines
+  const step = CONFIG.gridSizePx;
+  for (let gx = Math.floor(-centerX/step)-1; gx < Math.floor((w-centerX)/step)+1; gx++) {
+    ctx.beginPath();
+    const sx = centerX + gx*step;
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, h);
+    ctx.stroke();
+  }
+  for (let gy = Math.floor(-centerY/step)-1; gy < Math.floor((h-centerY)/step)+1; gy++) {
+    ctx.beginPath();
+    const sy = centerY + gy*step;
+    ctx.moveTo(0, sy);
+    ctx.lineTo(w, sy);
+    ctx.stroke();
+  }
+  // axes - dark gray
+  ctx.strokeStyle = '#404040';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(centerX, 0);
+  ctx.lineTo(centerX, h);
+  ctx.moveTo(0, centerY);
+  ctx.lineTo(w, centerY);
+  ctx.stroke();
+}
+
+function renderEntities() {
+  // base (2x2 box centered at origin)
+  const half = CONFIG.baseSize / 2;
+  const topLeft = worldToScreen(-half, half);
+  const bottomRight = worldToScreen(half, -half);
+  const baseW = bottomRight.x - topLeft.x;
+  const baseH = bottomRight.y - topLeft.y;
+  ctx.fillStyle = '#6c9a3d';
+  ctx.fillRect(topLeft.x, topLeft.y, baseW, baseH);
+  ctx.strokeStyle = '#2d5b2a';
+  ctx.strokeRect(topLeft.x, topLeft.y, baseW, baseH);
+
+  // structures
+  for (let s of World.structures) {
+    const tl = worldToScreen(s.x - s.w/2, s.y + s.h/2);
+    const br = worldToScreen(s.x + s.w/2, s.y - s.h/2);
+    const w = br.x - tl.x, h = br.y - tl.y;
+
+    // Draw halo if this tower is selected
+    const isSelected = (s === selectedTower && s.type === 'fire-control');
+    if (isSelected) {
+      const center = worldToScreen(s.x, s.y);
+      const haloRadius = Math.max(w, h) * 0.8;
+
+      // Draw glowing halo effect
+      ctx.save();
+      ctx.globalAlpha = 0.3;
+      ctx.fillStyle = '#00ff66';
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, haloRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = '#00ff66';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, haloRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (s.type === 'fire-control') {
+      ctx.fillStyle = '#2b70d6';
+      ctx.fillRect(tl.x, tl.y, w, h);
+      ctx.strokeStyle = '#153a66';
+      ctx.strokeRect(tl.x, tl.y, w, h);
+      ctx.fillStyle = '#fff'; ctx.font = '12px sans-serif'; ctx.fillText('F', tl.x + 4, tl.y + 14);
+    } else if (s.type === 'depot') {
+      ctx.fillStyle = '#a76f3a';
+      ctx.fillRect(tl.x, tl.y, w, h);
+      ctx.strokeStyle = '#6d431f'; ctx.strokeRect(tl.x, tl.y, w, h);
+    } else if (s.type === 'mortar') {
+      ctx.fillStyle = '#8b2a2a';
+      ctx.fillRect(tl.x, tl.y, w, h);
+      ctx.strokeStyle = '#4d1515'; ctx.strokeRect(tl.x, tl.y, w, h);
+      ctx.fillStyle = '#fff'; ctx.fillText('M', tl.x + 4, tl.y + 14);
+    }
+
+    // Draw HP bar above structure
+    const hpBarWidth = w;
+    const hpBarHeight = 4;
+    const hpBarY = tl.y - 8;
+    const hpPercent = s.hp / s.maxHp;
+
+    // Background (gray)
+    ctx.fillStyle = '#333';
+    ctx.fillRect(tl.x, hpBarY, hpBarWidth, hpBarHeight);
+
+    // HP fill (green to red gradient)
+    if (hpPercent > 0.5) {
+      ctx.fillStyle = '#4CAF50'; // green
+    } else if (hpPercent > 0.25) {
+      ctx.fillStyle = '#FFC107'; // yellow
+    } else {
+      ctx.fillStyle = '#F44336'; // red
+    }
+    ctx.fillRect(tl.x, hpBarY, hpBarWidth * hpPercent, hpBarHeight);
+
+    // HP bar border
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tl.x, hpBarY, hpBarWidth, hpBarHeight);
+  }
+
+  // Draw XP popups
+  for (let popup of World.xpPopups) {
+    const sc = worldToScreen(popup.x, popup.y);
+    const progress = 1 - (popup.life / popup.maxLife);
+
+    // Float upward and fade out
+    const offsetY = -30 - (progress * 20); // Move up 20 pixels over lifetime
+    const opacity = 1 - progress; // Fade out
+
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    ctx.fillStyle = '#FFD700'; // Gold color
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    ctx.font = 'bold 16px sans-serif';
+    ctx.strokeText(popup.text, sc.x, sc.y + offsetY);
+    ctx.fillText(popup.text, sc.x, sc.y + offsetY);
+    ctx.restore();
+  }
+
+  // resources
+  for (let r of World.resources) {
+    const sc = worldToScreen(r.x, r.y);
+    ctx.beginPath();
+    ctx.fillStyle = '#e9d04a';
+    ctx.arc(sc.x, sc.y, Math.max(3, 3 + r.amount), 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // harvesters
+  for (let h of World.harvesters) {
+    const sc = worldToScreen(h.x, h.y);
+    ctx.fillStyle = '#c2c2ff';
+    ctx.fillRect(sc.x-6, sc.y-6, 12,12);
+  }
+
+  // bugs (triangles)
+  for (let b of World.bugs) {
+    const sc = worldToScreen(b.x, b.y);
+    ctx.save();
+    ctx.translate(sc.x, sc.y);
+    ctx.rotate(-b.rotation); // screen y is inverted
+    ctx.fillStyle = '#f04e3e';
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(6, 6);
+    ctx.lineTo(-6, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // planes (rendered as stars)
+  for (let p of World.planes) {
+    const pos = p.pathFunc.positionAt(p.t);
+    const sc = worldToScreen(pos.x, pos.y);
+
+    // Draw star sprite
+    ctx.save();
+    ctx.translate(sc.x, sc.y);
+    ctx.fillStyle = '#ffff00';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+
+    // Draw a 5-pointed star
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const angle = (i * 4 * Math.PI / 5) - Math.PI / 2;
+      const radius = i % 2 === 0 ? 8 : 3;
+      const x = Math.cos(angle) * radius;
+      const y = Math.sin(angle) * radius;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // bombs (expanding/collapsing explosion circles)
+  for (let b of World.bombs) {
+    const sc = worldToScreen(b.x, b.y);
+
+    // Calculate animation progress (0 to 1)
+    const progress = 1 - (b.life / b.maxLife);
+
+    // Expand then collapse: use sine wave
+    // 0 -> 0.5: expand from 0 to max
+    // 0.5 -> 1: collapse from max to 0
+    let scale;
+    if (progress < 0.5) {
+      scale = progress * 2; // 0 to 1
+    } else {
+      scale = 2 - (progress * 2); // 1 to 0
+    }
+
+    const currentRadius = b.radius * CONFIG.gridSizePx * scale;
+    const opacity = 0.8 * (1 - progress * 0.5); // fade out slightly
+
+    // Draw explosion circle
+    ctx.beginPath();
+    ctx.fillStyle = `rgba(255, 120, 20, ${opacity})`;
+    ctx.arc(sc.x, sc.y, Math.max(1, currentRadius), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Draw outer ring for extra effect
+    ctx.beginPath();
+    ctx.strokeStyle = `rgba(255, 180, 50, ${opacity * 0.7})`;
+    ctx.lineWidth = 3;
+    ctx.arc(sc.x, sc.y, Math.max(1, currentRadius), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // death spots (visual subtle)
+  for (let d of World.deathSpots) {
+    const sc = worldToScreen(d.x, d.y);
+    ctx.fillStyle = 'rgba(200,0,30,0.08)';
+    ctx.beginPath();
+    ctx.arc(sc.x, sc.y, Math.max(4, (d.amount || 1) * 6), 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+function renderPlacementPreview() {
+  if (!previewPos) return;
+
+  const tl = worldToScreen(previewPos.x - previewPos.w/2, previewPos.y + previewPos.h/2);
+  const br = worldToScreen(previewPos.x + previewPos.w/2, previewPos.y - previewPos.h/2);
+  const w = br.x - tl.x;
+  const h = br.y - tl.y;
+
+  // Draw hash line fill
+  ctx.save();
+
+  // Set the fill color based on validity
+  if (previewPos.valid) {
+    ctx.strokeStyle = 'rgba(0, 255, 0, 0.6)';
+    ctx.fillStyle = 'rgba(0, 255, 0, 0.15)';
+  } else {
+    ctx.strokeStyle = 'rgba(255, 0, 0, 0.6)';
+    ctx.fillStyle = 'rgba(255, 0, 0, 0.15)';
+  }
+
+  // Fill background
+  ctx.fillRect(tl.x, tl.y, w, h);
+
+  // Draw hash lines (diagonal pattern)
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const spacing = 8;
+
+  // Draw diagonal lines from top-left to bottom-right
+  for (let i = -h; i < w; i += spacing) {
+    ctx.moveTo(tl.x + i, tl.y);
+    ctx.lineTo(tl.x + i + h, tl.y + h);
+  }
+  ctx.stroke();
+
+  // Draw border
+  ctx.lineWidth = 2;
+  ctx.strokeRect(tl.x, tl.y, w, h);
+
+  ctx.restore();
+}
+
+function render() {
+  renderGrid();
+  renderFireTraces();
+  renderEntities();
+  renderPlacementPreview();
+}
+
+function renderFireTraces() {
+  // Draw fire traces for all turrets and mortar pits
+  for (let s of World.structures) {
+    if (s.type === 'fire-control') {
+      const isSelected = (s === selectedTower);
+      let pathFunc = null;
+
+      // For selected tower, show live preview of current UI params
+      if (isSelected) {
+        const previewPath = gatherParamsFromUI();
+        if (previewPath && previewPath.func) {
+          pathFunc = previewPath.func;
+        } else if (s.meta.path && s.meta.path.func) {
+          pathFunc = s.meta.path.func;
+        }
+      } else if (s.meta.path && s.meta.path.func) {
+        pathFunc = s.meta.path.func;
+      }
+
+      if (pathFunc) {
+        // Draw the path trace - all paths visible, selected path is bolder
+        ctx.beginPath();
+        ctx.strokeStyle = isSelected ? 'rgba(0, 255, 100, 0.8)' : 'rgba(0, 255, 100, 0.4)';
+        ctx.lineWidth = isSelected ? 3 : 1.5;
+
+        let firstPoint = true;
+        const sampleCount = 100;
+        const tmin = pathFunc.tmin !== undefined ? pathFunc.tmin : -10;
+        const tmax = pathFunc.tmax !== undefined ? pathFunc.tmax : 10;
+
+        for (let i = 0; i < sampleCount; i++) {
+          const t = tmin + (tmax - tmin) * (i / (sampleCount - 1));
+          try {
+            const p = pathFunc.positionAt(t);
+            // Coordinates are relative to origin, not tower
+            const sc = worldToScreen(p.x, p.y);
+
+            if (firstPoint) {
+              ctx.moveTo(sc.x, sc.y);
+              firstPoint = false;
+            } else {
+              ctx.lineTo(sc.x, sc.y);
+            }
+          } catch(e) {}
+        }
+        ctx.stroke();
+
+        // Draw perpendicular line from tower to path
+        // Find the closest point on the path to the tower
+        let closestDist = Infinity;
+        let closestPoint = null;
+        const sampleCountPerp = 100;
+        for (let i = 0; i < sampleCountPerp; i++) {
+          const t = tmin + (tmax - tmin) * (i / (sampleCountPerp - 1));
+          try {
+            const p = pathFunc.positionAt(t);
+            const dist = Math.hypot(p.x - s.x, p.y - s.y);
+            if (dist < closestDist) {
+              closestDist = dist;
+              closestPoint = p;
+            }
+          } catch(e) {}
+        }
+
+        if (closestPoint) {
+          const towerSc = worldToScreen(s.x, s.y);
+          const closestSc = worldToScreen(closestPoint.x, closestPoint.y);
+
+          ctx.beginPath();
+          ctx.strokeStyle = isSelected ? 'rgba(255, 255, 0, 0.7)' : 'rgba(255, 255, 0, 0.3)';
+          ctx.lineWidth = isSelected ? 2 : 1;
+          ctx.setLineDash([3, 3]);
+          ctx.moveTo(towerSc.x, towerSc.y);
+          ctx.lineTo(closestSc.x, closestSc.y);
+          ctx.stroke();
+          ctx.setLineDash([]); // Reset line dash
+        }
+
+        // Highlight x limits "target box" for selected tower
+        if (isSelected) {
+          try {
+            // Get the start and end positions of the path
+            const startPos = pathFunc.positionAt(tmin);
+            const endPos = pathFunc.positionAt(tmax);
+
+            // Coordinates are relative to origin
+            const startWorld = startPos;
+            const endWorld = endPos;
+
+            // Convert to screen coordinates
+            const startScreen = worldToScreen(startWorld.x, startWorld.y);
+            const endScreen = worldToScreen(endWorld.x, endWorld.y);
+
+            // Draw target box markers at start and end
+            ctx.strokeStyle = 'rgba(0, 255, 0, 0.8)';
+            ctx.fillStyle = 'rgba(0, 255, 0, 0.3)';
+            ctx.lineWidth = 2;
+
+            const markerSize = 12;
+
+            // Draw start marker (square)
+            ctx.fillRect(startScreen.x - markerSize/2, startScreen.y - markerSize/2, markerSize, markerSize);
+            ctx.strokeRect(startScreen.x - markerSize/2, startScreen.y - markerSize/2, markerSize, markerSize);
+
+            // Draw end marker (square)
+            ctx.fillRect(endScreen.x - markerSize/2, endScreen.y - markerSize/2, markerSize, markerSize);
+            ctx.strokeRect(endScreen.x - markerSize/2, endScreen.y - markerSize/2, markerSize, markerSize);
+
+            // Calculate path angle and draw rotated bounding box
+            const dx = endWorld.x - startWorld.x;
+            const dy = endWorld.y - startWorld.y;
+            const angle = Math.atan2(dy, dx);
+
+            // Calculate bounding box dimensions perpendicular to path
+            // Sample multiple points to find max perpendicular distance
+            let maxPerpDist = 0;
+            const pathLength = Math.hypot(dx, dy);
+            const sampleCount = 20;
+            for (let i = 0; i < sampleCount; i++) {
+              const t = tmin + (tmax - tmin) * (i / (sampleCount - 1));
+              const p = pathFunc.positionAt(t);
+              // Calculate perpendicular distance from path line
+              const px = p.x - startWorld.x;
+              const py = p.y - startWorld.y;
+              const perpDist = Math.abs(px * Math.sin(angle) - py * Math.cos(angle));
+              maxPerpDist = Math.max(maxPerpDist, perpDist);
+            }
+
+            // Add some padding to the box width
+            const boxWidth = Math.max(0.5, maxPerpDist * 2);
+
+            // Draw rotated rectangle
+            ctx.save();
+            ctx.translate((startScreen.x + endScreen.x) / 2, (startScreen.y + endScreen.y) / 2);
+            ctx.rotate(-angle); // Negative because screen Y is inverted
+
+            const rectLength = pathLength * CONFIG.gridSizePx;
+            const rectWidth = boxWidth * CONFIG.gridSizePx;
+
+            ctx.strokeStyle = 'rgba(0, 255, 0, 0.5)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([5, 5]);
+            ctx.strokeRect(-rectLength / 2, -rectWidth / 2, rectLength, rectWidth);
+            ctx.setLineDash([]); // Reset line dash
+
+            ctx.restore();
+
+            // Draw labels
+            ctx.fillStyle = 'rgba(0, 255, 0, 1)';
+            ctx.font = 'bold 11px sans-serif';
+            ctx.fillText('t=' + tmin.toFixed(1), startScreen.x + 8, startScreen.y - 8);
+            ctx.fillText('t=' + tmax.toFixed(1), endScreen.x + 8, endScreen.y - 8);
+          } catch(e) {}
+        }
+      }
+    } else if (s.type === 'mortar') {
+      // For mortars, draw a faint green circle showing their range
+      const sc = worldToScreen(s.x, s.y);
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(100, 255, 150, 0.15)';
+      ctx.lineWidth = 1;
+      ctx.arc(sc.x, sc.y, CONFIG.mortarRadius * CONFIG.gridSizePx, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Draw target position as a green circle
+      if (s.meta && (s.meta.targetX !== undefined || s.meta.targetY !== undefined)) {
+        const targetX = s.meta.targetX || 0;
+        const targetY = s.meta.targetY || 0;
+        const targetSc = worldToScreen(targetX, targetY);
+
+        // Draw filled green circle for target
+        ctx.beginPath();
+        ctx.fillStyle = 'rgba(0, 255, 0, 0.3)';
+        ctx.arc(targetSc.x, targetSc.y, CONFIG.mortarRadius * CONFIG.gridSizePx, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Draw green border
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(0, 255, 0, 0.8)';
+        ctx.lineWidth = 2;
+        ctx.arc(targetSc.x, targetSc.y, CONFIG.mortarRadius * CONFIG.gridSizePx, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Draw crosshair at center
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(0, 255, 0, 1)';
+        ctx.lineWidth = 2;
+        const crosshairSize = 8;
+        ctx.moveTo(targetSc.x - crosshairSize, targetSc.y);
+        ctx.lineTo(targetSc.x + crosshairSize, targetSc.y);
+        ctx.moveTo(targetSc.x, targetSc.y - crosshairSize);
+        ctx.lineTo(targetSc.x, targetSc.y + crosshairSize);
+        ctx.stroke();
+
+        // Draw line from mortar to target if mortar is selected
+        if (s === selectedMortar) {
+          ctx.beginPath();
+          ctx.strokeStyle = 'rgba(0, 255, 0, 0.4)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([5, 5]);
+          ctx.moveTo(sc.x, sc.y);
+          ctx.lineTo(targetSc.x, targetSc.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+  }
+}
+
+// ---------- Input & UI handling ----------
+let currentTool = null;
+let previewPos = null; // Store preview position for mousemove
+document.getElementById('tool-place-tower').addEventListener('click', ()=>{ currentTool = 'place-fire'; log('Tool: place fire-control'); });
+document.getElementById('tool-place-depot').addEventListener('click', ()=>{ currentTool = 'place-depot'; log('Tool: place depot'); });
+document.getElementById('tool-place-mortar').addEventListener('click', ()=>{ currentTool = 'place-mortar'; log('Tool: place mortar'); });
+document.getElementById('tool-remove').addEventListener('click', ()=>{ currentTool = 'remove'; log('Tool: remove'); });
+
+// Mousemove handler for placement preview
+canvas.addEventListener('mousemove', (ev)=>{
+  const rect = canvas.getBoundingClientRect();
+  const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
+  const wpos = screenToWorld(sx, sy);
+
+  if (currentTool === 'place-fire') {
+    const snapped = snapToGrid(wpos.x, wpos.y, 1, 1);
+    previewPos = { x: snapped.x, y: snapped.y, w: 1, h: 1, valid: canPlaceAt(snapped.x, snapped.y, 1, 1) };
+  } else if (currentTool === 'place-depot') {
+    const snapped = snapToGrid(wpos.x, wpos.y, 2, 2);
+    previewPos = { x: snapped.x, y: snapped.y, w: 2, h: 2, valid: canPlaceAt(snapped.x, snapped.y, 2, 2) };
+  } else if (currentTool === 'place-mortar') {
+    const snapped = snapToGrid(wpos.x, wpos.y, 1, 1);
+    previewPos = { x: snapped.x, y: snapped.y, w: 1, h: 1, valid: canPlaceAt(snapped.x, snapped.y, 1, 1) };
+  } else {
+    previewPos = null;
+  }
+});
+
+canvas.addEventListener('click', (ev)=>{
+  const rect = canvas.getBoundingClientRect();
+  const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
+  const wpos = screenToWorld(sx, sy);
+
+  if (currentTool === 'place-fire') {
+    const snapped = snapToGrid(wpos.x, wpos.y, 1, 1);
+    if (canPlaceAt(snapped.x, snapped.y, 1, 1)) {
+      // Generate random a and b values
+      const randomA = (Math.random() * 6) - 3; // -3 to 3
+      const randomB = (Math.random() * 10) - 5; // -5 to 5
+      const pathFunc = makePathSimple(randomA, randomB, -10, 10);
+      const tower = createStructure('fire-control', snapped.x, snapped.y, {
+        w:1, h:1,
+        meta:{
+          path: {
+            type: 'simple',
+            params: { a: randomA, b: randomB },
+            func: pathFunc
+          }
+        }
+      });
+      log('Placed fire control at ' + snapped.x + ',' + snapped.y + ' with a=' + randomA.toFixed(2) + ', b=' + randomB.toFixed(2));
+      currentTool = null; // Auto-switch to selection mode
+      previewPos = null; // Clear preview
+    } else log('Cannot place there');
+  } else if (currentTool === 'place-depot') {
+    const snapped = snapToGrid(wpos.x, wpos.y, 2, 2);
+    if (canPlaceAt(snapped.x, snapped.y, 2, 2)) {
+      const depot = createStructure('depot', snapped.x, snapped.y, { w:2, h:2 });
+      // Spawn a harvester at this depot
+      spawnHarvester(snapped.x + 1.5, snapped.y, depot);
+      log('Placed depot at ' + snapped.x + ',' + snapped.y + ' with harvester');
+      currentTool = null; // Auto-switch to selection mode
+      previewPos = null; // Clear preview
+    } else log('Cannot place depot there');
+  } else if (currentTool === 'place-mortar') {
+    const snapped = snapToGrid(wpos.x, wpos.y, 1, 1);
+    if (canPlaceAt(snapped.x, snapped.y, 1, 1)) {
+      createStructure('mortar', snapped.x, snapped.y, {
+        w:1, h:1,
+        meta: {
+          targetX: 0,
+          targetY: 0,
+          fireInterval: 3.0,  // fire every 3 seconds
+          fireTimer: 0
+        }
+      });
+      log('Placed mortar at ' + snapped.x + ',' + snapped.y);
+      currentTool = null; // Auto-switch to selection mode
+      previewPos = null; // Clear preview
+    } else log('Cannot place mortar there');
+  } else if (currentTool === 'remove') {
+    // remove structure at position if any
+    let removed=false;
+    for (let i=World.structures.length-1;i>=0;i--) {
+      const s = World.structures[i];
+      if (Math.abs(s.x - wpos.x) <= s.w/2 && Math.abs(s.y - wpos.y) <= s.h/2) {
+        World.structures.splice(i,1);
+        log('Removed structure ' + s.type + ' at ' + s.x + ',' + s.y);
+        removed=true; break;
+      }
+    }
+    if (!removed) log('No structure to remove there');
+  } else {
+    // If no tool, maybe the user selected a tower to edit
+    // select structure
+    let clicked=null;
+    for (let s of World.structures) {
+      if (Math.abs(s.x - wpos.x) <= s.w/2 && Math.abs(s.y - wpos.y) <= s.h/2) { clicked = s; break; }
+    }
+    if (clicked && clicked.type === 'fire-control') {
+      selectedTower = clicked;
+      selectedMortar = null;
+      log('Selected fire-control tower at ' + clicked.x + ',' + clicked.y);
+      refreshPathEditorFromSelected();
+    } else if (clicked && clicked.type === 'mortar') {
+      selectedMortar = clicked;
+      selectedTower = null;
+      log('Selected mortar pit at ' + clicked.x + ',' + clicked.y);
+      refreshMortarEditorFromSelected();
+    } else {
+      // Deselect if clicking empty space
+      selectedTower = null;
+      selectedMortar = null;
+      refreshPathEditorFromSelected();
+    }
+  }
+});
+
+// ------------ Path editor UI ------------
+let selectedTower = null;
+let selectedMortar = null;
+let lastValidParams = { a: 1, b: 0 };
+let lastValidMortarParams = { targetX: 0, targetY: 0, fireInterval: 3.0 };
+const pathParamsDiv = document.getElementById('path-params');
+
+function createParamInput(id, label, defaultVal='') {
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = `<label>${label}</label><input id="${id}" type="text" value="${defaultVal}">`;
+  return wrapper;
+}
+
+function refreshPathEditorFromSelected() {
+  pathParamsDiv.innerHTML = '';
+  if (selectedMortar) {
+    // Show mortar UI instead
+    refreshMortarEditorFromSelected();
+    return;
+  }
+  if (!selectedTower) {
+    pathParamsDiv.innerHTML = '<div class="muted">No fire-control tower selected.</div>';
+    return;
+  }
+  const pt = selectedTower.meta.path || { type: 'simple', params: { a: 1, b: 0 } };
+  buildParamInputs(pt.params);
+}
+
+function refreshMortarEditorFromSelected() {
+  pathParamsDiv.innerHTML = '';
+  if (!selectedMortar) {
+    pathParamsDiv.innerHTML = '<div class="muted">No mortar pit selected.</div>';
+    return;
+  }
+  // Update the sidebar title
+  const meta = selectedMortar.meta || { targetX: 0, targetY: 0, fireInterval: 3.0 };
+  buildMortarInputs(meta);
+}
+
+function buildMortarInputs(existingParams={}) {
+  pathParamsDiv.innerHTML = '';
+  pathParamsDiv.innerHTML = '<div class="muted">Mortar target coordinates (world space):</div>';
+  pathParamsDiv.appendChild(createParamInput('m_targetX', 'Target X', existingParams.targetX || '0'));
+  pathParamsDiv.appendChild(createParamInput('m_targetY', 'Target Y', existingParams.targetY || '0'));
+  pathParamsDiv.appendChild(createParamInput('m_fireInterval', 'Fire Interval (seconds)', existingParams.fireInterval || '3.0'));
+
+  const inputX = document.getElementById('m_targetX');
+  const inputY = document.getElementById('m_targetY');
+  const inputInterval = document.getElementById('m_fireInterval');
+
+  const updateMortar = () => {
+    if (!selectedMortar) return;
+
+    const targetX = parseFloat(inputX.value);
+    const targetY = parseFloat(inputY.value);
+    const fireInterval = parseFloat(inputInterval.value);
+
+    // Validate inputs
+    if (!isFinite(targetX) || !isFinite(targetY) || !isFinite(fireInterval) ||
+        isNaN(targetX) || isNaN(targetY) || isNaN(fireInterval) || fireInterval <= 0) {
+      // Revert to last valid values
+      inputX.value = lastValidMortarParams.targetX;
+      inputY.value = lastValidMortarParams.targetY;
+      inputInterval.value = lastValidMortarParams.fireInterval;
+      log('Invalid mortar input - reverted to last valid values');
+      return;
+    }
+
+    // Update the mortar's meta
+    selectedMortar.meta.targetX = targetX;
+    selectedMortar.meta.targetY = targetY;
+    selectedMortar.meta.fireInterval = fireInterval;
+    lastValidMortarParams = { targetX, targetY, fireInterval };
+    log('Mortar target updated: (' + targetX.toFixed(1) + ', ' + targetY.toFixed(1) + '), interval: ' + fireInterval.toFixed(1) + 's');
+  };
+
+  // Only validate on blur or Enter key
+  inputX.addEventListener('blur', updateMortar);
+  inputY.addEventListener('blur', updateMortar);
+  inputInterval.addEventListener('blur', updateMortar);
+
+  inputX.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { updateMortar(); inputX.blur(); }
+  });
+  inputY.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { updateMortar(); inputY.blur(); }
+  });
+  inputInterval.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { updateMortar(); inputInterval.blur(); }
+  });
+
+  // Store initial valid params
+  lastValidMortarParams = {
+    targetX: existingParams.targetX || 0,
+    targetY: existingParams.targetY || 0,
+    fireInterval: existingParams.fireInterval || 3.0
+  };
+}
+
+function buildParamInputs(existingParams={}) {
+  pathParamsDiv.innerHTML = '';
+  pathParamsDiv.appendChild(createParamInput('p_a', 'a (slope)', existingParams.a || '1'));
+  pathParamsDiv.appendChild(createParamInput('p_b', 'b (y-intercept)', existingParams.b || '0'));
+
+  const inputA = document.getElementById('p_a');
+  const inputB = document.getElementById('p_b');
+
+  const updatePath = () => {
+    if (!selectedTower) return;
+
+    const a = parseFloat(inputA.value);
+    const b = parseFloat(inputB.value);
+
+    // Validate inputs
+    if (!isFinite(a) || !isFinite(b) || isNaN(a) || isNaN(b)) {
+      // Revert to last valid values
+      inputA.value = lastValidParams.a;
+      inputB.value = lastValidParams.b;
+      log('Invalid input - reverted to last valid values');
+      return;
+    }
+
+    // Create and validate the path
+    const func = makePathSimple(a, b, -10, 10);
+    const result = validatePath(func, 60);
+
+    if (result.ok) {
+      // Update the tower's path
+      selectedTower.meta.path = {
+        type: 'simple',
+        params: { a, b },
+        func: func
+      };
+      lastValidParams = { a, b };
+      log('Path updated: a=' + a.toFixed(2) + ', b=' + b.toFixed(2));
+    } else {
+      // Revert to last valid values
+      inputA.value = lastValidParams.a;
+      inputB.value = lastValidParams.b;
+      log('Invalid path - reverted: ' + result.error);
+    }
+  };
+
+  // Only validate on blur (clicking away) or Enter key
+  inputA.addEventListener('blur', updatePath);
+  inputB.addEventListener('blur', updatePath);
+
+  inputA.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      updatePath();
+      inputA.blur(); // Remove focus
+    }
+  });
+
+  inputB.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      updatePath();
+      inputB.blur(); // Remove focus
+    }
+  });
+
+  // Store initial valid params
+  lastValidParams = { a: existingParams.a || 1, b: existingParams.b || 0 };
+}
+
+// gather UI params and return {type, params, func}
+function gatherParamsFromUI() {
+  try {
+    const aInput = document.getElementById('p_a');
+    const bInput = document.getElementById('p_b');
+    if (!aInput || !bInput) return null;
+
+    const a = parseFloat(aInput.value);
+    const b = parseFloat(bInput.value);
+
+    if (!isFinite(a) || !isFinite(b) || isNaN(a) || isNaN(b)) {
+      return null;
+    }
+
+    const func = makePathSimple(a, b, -10, 10);
+    return { type: 'simple', params: { a, b }, func };
+  } catch(e) {
+    log('Error parsing params: ' + e);
+    return null;
+  }
+}
+
+// When bombs spawn, immediately apply damage (also keep them for visual)
+const oldSpawnBomb = spawnBomb;
+spawnBomb = function(x,y,damage=CONFIG.bombDamage, radius=CONFIG.bombRadius) {
+  const b = { id:'bom'+(Math.random()*1e6|0), x,y, damage, radius, life: 0.6, maxLife: 0.6 };
+  World.bombs.push(b);
+  resolveBombDamage(b);
+  return b;
+}
+
+// init sample resources
+for (let i=0;i<8;i++) spawnResource((Math.random()-0.5)*(CONFIG.worldWidth-6), (Math.random()-0.5)*(CONFIG.worldHeight-6), 3+Math.random()*3);
+
+// Place default fire tower adjacent to base with y=ax+b equation
+const defaultTower = createStructure('fire-control', 2.5, 0.5, {
+  w:1, h:1,
+  meta:{
+    path: {
+      type: 'simple',
+      params: { a: 1, b: 0 },
+      func: makePathSimple(1, 0, -10, 10)
+    }
+  }
+});
+log('Default fire tower placed at (2.5, 0.5) with equation y=x');
+
+// initial canvas size
+resizeCanvas();
+requestAnimationFrame(loop);
+
+// show initial help sample path UI
+buildParamInputs('simple', { a:1, b:0 });
+log('Game initialized. Select the fire tower to edit its equation.');
+
+</script>
+</body>
+</html>
