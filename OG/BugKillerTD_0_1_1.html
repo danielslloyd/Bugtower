@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>Bugkiller TD</title>
+    <style>* { padding: 0; margin: 0; } canvas { background: #eee; display: block; margin: 0 auto; }</style>
+</head>
+<body>
+
+<canvas id="myCanvas" width="680" height="420"></canvas>
+
+<script>
+    var canvas = document.getElementById("myCanvas");
+    var ctx = canvas.getContext("2d");
+	canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    var bugRadius = 7;
+	var bulletRadius = 2;
+	var baseWidth = 20;
+    var bugSpeed = 4;
+    var bulletSpeed = 12;
+    var x = canvas.width/2;
+    var y = canvas.height-30;
+    var dx = 2;
+    var dy = -2;
+    var rightPressed = false;
+    var leftPressed = false;
+    var score = 0;
+    var maxScore = 1000;
+    var turretWidth = 15;
+    var railWidth = 4;
+	var bugs = [];
+	var bullets = [];
+	var bases = [];
+	var turrets = [];
+    var bricks = [];
+	var fireLoops = 4;
+	var bugCount = 0;
+	var bugGenCount = 100;
+	var bugGenTimer = 0;
+	var minBugGen = 1; //bugs will never come more than every __ frames
+	var initBugGen = 15; //at game start, bugs come every __ frames
+	var stepBugGen = 800; //bug frequency increases every __ frames
+	var bulletCount = 0;
+	var turretCount = 0;
+	var turretCost = 200;
+	var baseHealth = 100;
+	var turretRange = 160;
+	var turretReloadTime = 5;
+	var deathPushParam = 3;
+	var basePullParam = 50;
+	var basePullLinearMod = .001;
+	var frameCounter = 0;
+	var timr = [0,0,0,0,0,0,0,0,0,0];
+	var courageTrigger = 100;
+	var money = 600;
+	var dragDist = 0;
+	var railCost = 1;
+	var turretGranularity = 5;
+	var turretSeekAggro = 1.3; // other spot on rail must be __x better to move turret
+	var turretSpeed = 6;
+	var proposedCost = 0;
+	var currentPos = [];
+	var minLiveBug = 0;
+	var terrain = [];
+	var terrainRes = 10;
+	var terrainX=0;
+	var terrainY=0;
+	var trendStrength = .25;
+	var maxE = 2;
+	
+
+    document.addEventListener("mousemove", msMv, false);
+    document.addEventListener("mousedown", msDn, false);
+    document.addEventListener("mouseup", msUp, false);
+    //document.addEventListener("click", clickHandler, false);
+	var isDragging = false;
+	var startingPos = [];
+	var clickDown=false;
+	
+	function msDn(e) {
+		startingPos=[e.clientX-canvas.offsetLeft,e.clientY-canvas.offsetTop];
+		if (dist(bases[0].x,bases[0].y,startingPos[0],startingPos[1])>=turretRange-baseWidth-30) {clickDown=true;}
+	}
+	function msMv(e) {
+		if (clickDown) {
+			dragDist = dist(startingPos[0],startingPos[1],e.clientX,e.clientY);
+			if (dragDist>=10){
+				isDragging = true;
+				currentPos = [e.clientX,e.clientY]			
+				proposedCost=Math.round(turretCost+dragDist*railCost)
+			}
+			else {
+				isDragging = false;
+			}
+		}
+    }
+	function msUp(e) {
+		if (clickDown) {
+			if (isDragging) {
+				if (money>=proposedCost) {
+					makeTurret(e.clientX-canvas.offsetLeft,e.clientY-canvas.offsetTop,startingPos[0],startingPos[1],currentPos[0],currentPos[1]);
+					money-=proposedCost;
+				}
+				
+			}
+			else {
+				if (money>=turretCost) {
+					makeTurret(startingPos[0],startingPos[1],0,0,0,0);
+					money-=turretCost;
+				}
+			}
+		}
+		isDragging=false;
+		clickDown=false;
+		startingPos = [];
+		dragDist = 0;
+		//alert("mouseup");
+	}
+				
+	//function clickHandler(e) {
+	//	if (money>=turretCost) {
+	//		makeTurret(e.clientX -canvas.offsetLeft,e.clientY- canvas.offsetTop);
+	//		money-=turretCost;
+	//	}
+    //}
+	function basePullx(i) {
+		var bPullx=0;
+		for(j=0; j<bases.length; j++) {
+			var dst = dist(bugs[i].x,bugs[i].y,bases[j].x,bases[j].y);
+			bPullx += (basePullLinearMod)*(bases[j].x-bugs[i].x)/(dst)+(bases[j].x-bugs[i].x)/(dst*dst);
+			bPullx *= 1+bugCount/700;
+		}
+		return bPullx;
+	}
+	function basePully(i) {
+		var bPully=0;
+		for(j=0; j<bases.length; j++) {
+			var dst = dist(bugs[i].x,bugs[i].y,bases[j].x,bases[j].y);
+			bPully += (basePullLinearMod)*(bases[j].y-bugs[i].y)/(dst)+(bases[j].y-bugs[i].y)/(dst*dst);
+			bPully *= 1+bugCount/700;
+		}
+		return bPully;
+	}
+	
+	function deathPushx(i) {
+		var dPushx=0;
+		for(j=0; j<bugs.length; j++) {
+			if (bugs[j].status == 0 && i != j) {
+				var dst = dist(bugs[i].x,bugs[i].y,bugs[j].x,bugs[j].y);
+				dPushx -= (bugs[j].x-bugs[i].x)/(dst*dst);
+			}
+		}
+		return dPushx;
+	}
+
+	function deathPushy(i) {
+		var dPushy=0;
+		for(j=0; j<bugs.length; j++) {
+			if (bugs[j].status == 0 && i != j) {
+				var dst = dist(bugs[i].x,bugs[i].y,bugs[j].x,bugs[j].y);
+				dPushy -= (bugs[j].y-bugs[i].y)/(dst*dst);
+			}
+		}
+		return dPushy;
+	}
+	
+	function makeBase() {
+		bases.push({x: canvas.width/2+Math.random()*baseWidth, y: canvas.height/2+Math.random()*baseWidth, health: baseHealth, status: 1})
+    }
+	function bugGen() {
+		if (bugGenCount >=bugGenTimer) {
+			makeBug(Math.random()*canvas.width/10,Math.random()*canvas.height/10);
+			bugGenCount=0;
+		}
+		bugGenCount++;
+		bugGenTimer = Math.max(minBugGen,initBugGen-(Math.round(frameCounter/stepBugGen)))
+	}
+	
+	function makeBug(bugX,bugY) {
+		bugCount++;
+		bugs.push({x: bugX, y: bugY, dx: Math.random()*bugSpeed, dy: Math.random()*bugSpeed, status: 1});
+	}
+	
+	function makeTurret(turX,turY,railAX,railAY,railBX,railBY) {
+		turretCount++;
+		turrets.push({x: turX
+					, y: turY
+					, dx: 0
+					, dy: 0
+					, AX: railAX
+					, AY: railAY
+					, BX: railBX
+					, BY: railBY
+					, optX: 0
+					, optY: 0
+					, range: turretRange
+					, reloadCounter: turretReloadTime
+					, reloadTime: turretReloadTime
+					});
+	}
+	
+	function killBug(bNo,status) {
+		bugs[bNo].status = status;
+		bugs[bNo].dx = 0;
+		bugs[bNo].dy = 0;
+		bugCount--;
+		basePullParam+=2;
+	}
+	
+	function killBullet(bNo) {
+		bullets[bNo].status = 0;
+		bullets[bNo].dx = 0;
+		bullets[bNo].dy = 0;
+		bulletCount--;
+	}
+	function killBase(bNo) {
+		bases[bNo].status = 0;
+	}
+		
+	function dist(ax,ay,bx,by) {
+	return Math.sqrt((ax-bx)*(ax-bx) + (ay-by)*(ay-by));
+	}
+	
+    function bugBulletCD() {
+        for(i=0; i<bullets.length; i++) {
+			if (bullets[i].status ==1) {
+				for(j=0; j<bugs.length; j++) {
+					if (bugs[j].status ==1) {
+						if(bullets[i].x+2*bulletRadius > bugs[j].x
+						&& bullets[i].x < bugs[j].x+2*bugRadius
+						&& bullets[i].y+2*bulletRadius > bugs[j].y
+						&& bullets[i].y < bugs[j].y+2*bugRadius) {
+							killBug(j,0);
+							killBullet(i);
+							score++;
+							money++;
+							break;
+							//if(score == maxScore) {
+							//	alert("YOU WIN, CONGRATS!");
+							//	document.location.reload();
+							//}
+						}
+					}	
+				}
+			}
+        }
+    }
+
+	
+    function bugBaseCD() {
+        for(i=0; i<bases.length; i++) {
+			if (bases[i].status ==1) {
+				for(j=0; j<bugs.length; j++) {
+					if (bugs[j].status ==1) {
+						if(bases[i].x+baseWidth > bugs[j].x
+						&& bases[i].y+baseWidth > bugs[j].y
+						&& bases[i].x < bugs[j].x+2*bugRadius
+						&& bases[i].y < bugs[j].y+2*bugRadius) {
+							killBug(j,2);
+							bases[i].health--
+							if(bases[i].health == 0) {
+								alert("YOU LOSE. YOU ARE DUMBER THAN "+ bugs.length +" BUGS.");
+								document.location.reload();
+							}
+						}
+					}	
+				}
+			}
+        }
+    }
+	
+	function bugsInRadius(x,y,r) {
+		var count = 0;
+		for(j=0; j<bugs.length; j++) {
+			if (bugs[j].status == 1)	{
+				if (r >= dist(x,y,bugs[j].x,bugs[j].y)) {
+				count++;
+				}
+			}	
+		}
+		return count;
+	}
+	
+    function posTurrets() {
+		//alert("frame");
+        for(i=0; i<turretCount; i++) {
+			var t = turrets[i];
+            if (t.AX > 0 && t.dx == 0 && t.dy == 0) { // if rail exists and turret is not already moving
+				var railLen = dist(t.AX,t.AY,t.BX,t.BY);
+				var maxBugs = 0;                                                                                    
+				var optP = [];                                                                                      
+				var pXY = [];                                                                                       
+				var pMax = Math.max(Math.round(railLen/turretGranularity),1);
+				var pBugs = 0;                                   
+				for(p=0; p < pMax; p++) {
+					pXY[0] = t.AX + p * (t.BX - t.AX)/pMax;                                                         
+					pXY[1] = t.AY + p * (t.BY - t.AY)/pMax;
+					pBugs = bugsInRadius(pXY[0], pXY[1], t.range)
+					if (pBugs > maxBugs) {                                          
+						optP[0] = pXY[0];
+						optP[1] = pXY[1];
+						maxBugs=pBugs;                                              
+					}
+				}
+				if (maxBugs > turretSeekAggro*bugsInRadius(t.x, t.y, t.range)) {
+					//alert("move:"+maxBugs+","+optP[0]+","+optP[1]);
+					t.optX = optP[0];
+					t.optY = optP[1];
+					t.dx = t.optX - t.x;
+					t.dy = t.optY - t.y;
+					if (t.dx != 0 || t.dy != 0) {
+						var mag = dist(0,0,t.dx,t.dy);
+						t.dx *= turretSpeed/mag;
+						t.dy *= turretSpeed/mag;
+					}
+				}
+			}
+        }
+    }
+	
+	function randomTerrain () {
+		var rando = 0;
+		var up = 1;
+		terrainX = (canvas.width/terrainRes)+1;
+		terrainY = (canvas.height/terrainRes)+1;
+        for(x=0; x<terrainX; x++) {
+			terrain[x]=[];
+			for(y=0; y<terrainY; y++) {
+				terrain[x][y] = 1;
+			}
+        }
+        for(y=1; y<terrainY; y++) {
+			for(x=1; x<terrainX; x++) {
+				up = Math.sign(terrain[x][y-1] - terrain[x-1][y-1]);//+ Math.sign(terrain[x-1][y] - terrain[x-2][y]);
+				rando = up*(Math.random()-trendStrength);
+				terrain[x][y] = Math.max(0,(terrain[x-1][y]+terrain[x-1][y-1]+terrain[x-1][y]+terrain[x-1][y+1])/4+rando);
+				if (terrain[x][y]>maxE) {
+					maxE = terrain[x][y];
+				}
+			}
+        }
+	}
+	function drawTerrain () {
+		var r = 0;
+		var g = 0;
+        for(y=0; y<terrainY; y++) {
+			for(x=0; x<terrainX; x++) {
+				r=Math.min(256,Math.round(512*(terrain[x][y]/maxE)));
+				g=Math.min(256,Math.round(512*(1-(terrain[x][y]/maxE))));
+				//ctx.beginPath();
+				//ctx.rect(x*terrainRes, y*terrainRes, terrainRes, terrainRes);
+				////ctx.fillStyle = "rgba("+r+","+g+",150,0)";
+				//ctx.fillStyle = "rgba(151,183,64,0)";
+				//ctx.fill();
+				//ctx.closePath();
+				ctx.font = "10px Arial";
+				ctx.fillStyle = "rgba("+r+","+g+",0,1)";
+				ctx.fillText("x", x*terrainRes, y*terrainRes);
+			}
+        }
+	
+    //ctx.fillStyle = "#F9A520";
+    //ctx.moveTo(0, 0); // start at top left corner of canvas
+    //ctx.lineTo(200, 0); // go 200px to right (x), straight line from 0 to 0
+    //ctx.lineTo(100, 200); // go to horizontal 100 (x) and vertical 200 (y)
+    //ctx.fill(); // connect and fill
+	}
+	
+    function turretFire() {
+		var range = 0;
+        for(i=0; i<turretCount; i++) {
+            if (turrets[i].reloadCounter < turrets[i].reloadTime) {
+			turrets[i].reloadCounter++;
+			}
+			else {
+				for(j=0; j<bugs.length; j++) {
+					if (bugs[j].status == 1)	{
+						range = dist(turrets[i].x,turrets[i].y,bugs[j].x,bugs[j].y)
+						if (range <= turrets[i].range) {
+						fireBullet(i,j,bulletSpeed);
+						turrets[i].reloadCounter=0;
+						break;
+						}
+					}	
+				}
+			}
+        }
+    }
+	
+	function fireBullet(i,j,speed) {//takes turret #i and bug #j, calculates a bullet trajectory to kill bug, and fires
+		var jx = bugs[j].x;		
+		var jy = bugs[j].y;
+		var t =0;
+		for(n=0; n<fireLoops; n++) {
+            t=dist(turrets[i].x,turrets[i].y,jx,jy)/speed
+			jx=bugs[j].x+t*bugs[j].dx;
+			jy=bugs[j].y+t*bugs[j].dy;
+        }
+		var idx = jx-turrets[i].x;
+		var idy = jy-turrets[i].y;
+		var mag = dist(0,0,idx,idy);
+		idx *= speed/mag;
+		idy *= speed/mag;
+			
+		bulletCount++;
+		bullets.push({x: turrets[i].x, y: turrets[i].y, dx: idx, dy: idy, status:1});
+	}
+		
+    function drawTurrets() {
+        for(i=0; i<turrets.length; i++) {
+			ctx.beginPath();
+			ctx.arc(turrets[i].x, turrets[i].y, turrets[i].range, 0, Math.PI*2);
+			ctx.fillStyle = "#DDDDDD";
+			ctx.fill();
+			ctx.closePath();
+        }
+        for(i=0; i<turrets.length; i++) {
+			ctx.beginPath();
+			ctx.rect(turrets[i].x-0.5*turretWidth, turrets[i].y-0.5*turretWidth, turretWidth, turretWidth);
+			ctx.fillStyle = "#454545";
+			ctx.fill();
+			ctx.closePath();
+			
+			ctx.beginPath();
+			ctx.moveTo(turrets[i].AX,turrets[i].AY);
+			ctx.lineTo(turrets[i].BX,turrets[i].BY);
+			ctx.linewidth = railWidth;
+			ctx.strokeStyle = "#454545";
+			ctx.stroke();
+			
+			//ctx.font = "16px Arial";
+			//ctx.fillStyle = "#0095DD";
+			//ctx.fillText(turrets[i].reloadCounter, turrets[i].x, turrets[i].y);
+			
+        }
+    }
+    function drawFakeTurrets() {
+		//ctx.beginPath();
+		//ctx.arc(currentPos[0],currentPos[1], turretRange, 0, Math.PI*2);
+		//ctx.fillStyle = "#DDDDDD";
+		//ctx.fill();
+		//ctx.closePath();
+		//------
+		ctx.beginPath();
+		ctx.moveTo(startingPos[0],startingPos[1]);
+		ctx.lineTo(currentPos[0],currentPos[1]);
+		ctx.linewidth = railWidth;
+		if (money>=proposedCost){
+		ctx.strokeStyle = "#00FF00";
+		}
+		else {
+		ctx.strokeStyle = "#FF0000";
+		}
+		ctx.stroke();
+		//------
+		ctx.beginPath();
+		ctx.rect(currentPos[0]-0.5*turretWidth,currentPos[1]-0.5*turretWidth, turretWidth, turretWidth);
+		if (money>=proposedCost){
+		ctx.fillStyle = "#00FF00";
+		}
+		else {
+		ctx.fillStyle = "#FF0000";
+		}
+		ctx.fill();
+		ctx.closePath();
+		ctx.font = "16px Arial";
+		ctx.fillStyle = "#0095DD";
+		ctx.fillText(proposedCost, currentPos[0],currentPos[1]);
+    }
+	
+    function drawBases() {
+        for(i=0; i<bases.length; i++) {
+			if (bases[i].status ==1) {
+				ctx.beginPath();
+				ctx.rect(bases[i].x, bases[i].y, baseWidth, baseWidth);
+				ctx.fillStyle = "#454545";
+				ctx.fill();
+				ctx.closePath();
+				ctx.font = "16px Arial";
+				ctx.fillStyle = "#0095DD";
+				ctx.fillText(bases[i].health, bases[i].x, bases[i].y);
+			}
+		}
+    }
+	
+    function drawScore() {
+        ctx.font = "16px Arial";
+        ctx.fillStyle = "#000000";
+        ctx.fillText("Score: "+score, 8, 20);
+        ctx.fillText("$"+money, 8, 60);
+        ctx.fillText(minLiveBug, 8, 100);
+        ctx.fillText("bugs: "+bugCount+"/"+bugs.length, canvas.width-200, 20);
+		timr.push(Date.now());
+		timr.shift();
+		ctx.fillText(Math.round(10000/(timr[9]-timr[0])) +"fps", canvas.width-200, 40);
+    }
+	
+    function drawBugs() {
+        for(i=0; i<bugs.length; i++) {
+			if (bugs[i].status ==1) {
+				ctx.beginPath();
+				ctx.arc(bugs[i].x, bugs[i].y, bugRadius, 0, Math.PI*2);
+				ctx.fillStyle = "#0095DD";
+				ctx.fill();
+				ctx.closePath();
+				//ctx.font = "10px Arial";
+				//ctx.fillStyle = "#0095DD";
+				//ctx.fillText(bugs[i].status, bugs[i].x+5, bugs[i].y);
+			}
+        }
+    }
+	
+    function drawBullets() {
+        for(i=0; i<bullets.length; i++) {
+			if (bullets[i].status ==1) {
+				ctx.beginPath();
+				ctx.arc(bullets[i].x, bullets[i].y, bulletRadius, 0, Math.PI*2);
+				ctx.fillStyle = "#000000";
+				ctx.fill();
+				ctx.closePath();
+			}
+        }
+    }	
+    function bugCrawl() {
+		minLiveBug = 0;
+        for(i=0; i<bugs.length; i++) {
+			if (bugs[i].status ==1) {
+				if (minLiveBug==0) {
+					minLiveBug=i;
+				}
+				bugs[i].x += bugs[i].dx;
+				bugs[i].y += bugs[i].dy;
+				bugs[i].dx = deathPushx(i) * deathPushParam + basePullx(i) * basePullParam;
+				bugs[i].dy = deathPushy(i) * deathPushParam + basePully(i) * basePullParam;
+				var mag = dist(0,0,bugs[i].dx,bugs[i].dy);
+				bugs[i].dx*=(bugSpeed/mag);
+				bugs[i].dy*=(bugSpeed/mag);
+			}
+        }
+    }
+	function bugCleanup() {
+		var deadBugBuffer = 500;
+		bugs.splice(0,Math.max(0,minLiveBug-(deadBugBuffer-(bugs.length-minLiveBug-bugCount))));
+	}
+    function turretSlide() {
+        for(i=0; i<turrets.length; i++) {
+			var t = turrets[i];
+			if (t.dx!=0 || t.dy!=0) { // if turret moving
+				if (dist(t.optX,t.optY,t.x,t.y) < turretSpeed) { //if turret will reach/pass destination on next frame
+					t.x = t.optX;	//put turret in destination
+					t.y = t.optY;
+					t.dx = 0;
+					t.dy = 0;
+				}
+				else {
+					t.x += t.dx;
+					t.y += t.dy;
+				}
+			}
+        }
+    }
+    function bulletFly() {
+        for(i=0; i<bullets.length; i++) {
+			if (bullets[i].status == 1){
+				bullets[i].x+=bullets[i].dx;
+				bullets[i].y+=bullets[i].dy;
+				if(bullets[i].x + bullets[i].dx > canvas.width - bulletRadius
+				|| bullets[i].x + bullets[i].dx < bulletRadius
+				|| bullets[i].y + bullets[i].dy < bulletRadius
+				|| bullets[i].y + bullets[i].dy > canvas.height - bulletRadius) {
+					killBullet(i);
+				}
+			}
+        }
+	}
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+		//drawTerrain();
+		drawTurrets();
+		if(isDragging){
+			drawFakeTurrets();
+		}
+		drawBases();
+		drawBugs();
+        drawBullets();
+		bugCrawl();
+		posTurrets();
+		turretSlide();
+		turretFire();
+		bulletFly();
+		bugBulletCD();
+		bugBaseCD();
+		bugGen();
+        drawScore();
+		bugCleanup();
+		frameCounter++;
+		//money++;
+
+        requestAnimationFrame(draw);
+    }
+	
+	
+	makeBase();
+	randomTerrain();
+	//drawTerrain();
+    draw();
+</script>
+
+</body>
+</html>
